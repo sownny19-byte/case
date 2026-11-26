@@ -752,6 +752,7 @@
 
                 const categoryRevMap = {
                     '會勘': 'SURVEY', '回復': 'REPLY', 'A1事故': 'A1', 'A1': 'A1',
+                    'A2事故': 'A2', 'A2': 'A2',
                     '函轉': 'FORWARD', '自辦': 'SELF', '其他單位辦理': 'OTHER_UNIT',
                     '局長案': 'DIRECTOR', '臨時交辦': 'TEMP', '其他(特殊)': 'OTHER_SPECIAL'
                 };
@@ -789,7 +790,7 @@
                     const rawCat = getVal(['案件類別', '類別']);
                     const category = categoryRevMap[rawCat] || (caseType === 'SPECIAL' ? 'DIRECTOR' : 'SURVEY');
 
-                    const recordDeadline = (surveyDate && category !== 'A1') ? calculateWorkingDays(surveyDate, 3) : '';
+                    const recordDeadline = (surveyDate && !['A1', 'A2', 'OTHER_UNIT'].includes(category)) ? calculateWorkingDays(surveyDate, 3) : '';
                     const completionDeadline = getVal(['結案期限']) || (surveyDate ? calculateMonthsDeadline(surveyDate, category === 'A1' ? 1 : 2) : calculateMonthsDeadline(receiveDate, category === 'A1' ? 1 : 2));
 
                     results.push({
@@ -1074,6 +1075,7 @@
                 SURVEY: { color: 'bg-indigo-50 text-indigo-700', label: '會勘' },
                 REPLY: { color: 'bg-cyan-50 text-cyan-700', label: '回復' },
                 A1: { color: 'bg-rose-50 text-rose-700', label: 'A1事故' },
+                A2: { color: 'bg-pink-50 text-pink-700', label: 'A2事故' },
                 FORWARD: { color: 'bg-purple-50 text-purple-700', label: '函轉' },
                 SELF: { color: 'bg-teal-50 text-teal-700', label: '自辦' },
                 OTHER_UNIT: { color: 'bg-blue-50 text-blue-700', label: '其他單位辦理' },
@@ -1268,6 +1270,7 @@
                     let color = '#6366f1';
                     if (c.status === 'CLOSED' || c.status === 'MERGED') color = '#94a3b8';
                     else if (c.category === 'A1') color = '#ef4444';
+                    else if (c.category === 'A2') color = '#ec4899';
                     else if (c.category === 'REPLY') color = '#06b6d4';
                     else if (c.category === 'TEMP') color = '#f97316';
                     else if (c.category === 'OTHER_UNIT') color = '#3b82f6';
@@ -1279,7 +1282,7 @@
                     const tooltipContent = `
                         <div style="min-width: 200px;">
                             <div style="font-size: 11px; font-weight: 900; color: ${color}; margin-bottom: 4px;">
-                                ${isClosed ? '[已結案] ' : ''}${c.category === 'SURVEY' ? '會勘' : c.category === 'A1' ? 'A1事故' : '一般案件'}
+                                ${isClosed ? '[已結案] ' : ''}${c.category === 'SURVEY' ? '會勘' : c.category === 'A1' ? 'A1事故' : c.category === 'A2' ? 'A2事故' : '一般案件'}
                             </div>
                             <div style="font-size: 15px; font-weight: 800; color: #1e293b; margin-bottom: 6px;">${c.location.address}</div>
                             <div style="font-size: 13px; color: #64748b; max-width: 240px; white-space: normal;">${c.content}</div>
@@ -1350,7 +1353,7 @@
             const [viewMode, setViewMode] = useState('WEEK');
 
             const surveyCases = useMemo(() => {
-                return cases.filter(c => c.status !== 'MERGED' && c.caseType !== 'SPECIAL' && ['SURVEY', 'A1', 'SELF', 'OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate);
+                return cases.filter(c => c.status !== 'MERGED' && c.caseType !== 'SPECIAL' && ['SURVEY', 'A1', 'A2', 'SELF', 'OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate);
             }, [cases]);
 
             const handlePrev = () => {
@@ -1558,7 +1561,7 @@
             const counts = {
                 PROCESSING: modeFilteredCases.filter(c => c.status !== 'CLOSED' && c.status !== 'MERGED').length,
                 CLOSED: modeFilteredCases.filter(c => c.status === 'CLOSED' || c.status === 'MERGED').length,
-                CALENDAR: modeFilteredCases.filter(c => c.status !== 'MERGED' && ['SURVEY', 'A1', 'SELF', 'OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate).length
+                CALENDAR: modeFilteredCases.filter(c => c.status !== 'MERGED' && ['SURVEY', 'A1', 'A2', 'SELF', 'OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate).length
             };
 
             useEffect(() => {
@@ -1681,7 +1684,7 @@
                                                                 <span className="text-slate-400 italic">無</span>
                                                             ) : c.category === 'A1' ? (
                                                                 <span className="text-rose-700 font-bold">主政：{c.extData?.hostUnit || '-'}</span>
-                                                            ) : c.category === 'OTHER_UNIT' ? (
+                                                            ) : (c.category === 'OTHER_UNIT' || c.category === 'A2') ? (
                                                                 <div className="flex flex-col gap-0.5">
                                                                     <span>陳情人：{c.petitioner?.name || '-'}</span>
                                                                     {c.extData?.hostUnit && <span className="text-xs text-blue-600 font-bold">主政：{c.extData.hostUnit}</span>}
@@ -1727,7 +1730,7 @@
                                         <div className="font-bold text-slate-800 mb-1">{isSpecialMode ? `承辦人：${c.extData?.assignee || '未指派'}` : c.location?.address}</div>
                                         {!isSpecialMode && (
                                             <div className="text-xs text-slate-500 mb-1">
-                                                {c.category === 'A1' ? `主政單位：${c.extData?.hostUnit || '-'}` : c.category === 'OTHER_UNIT' ? `陳情人：${c.petitioner?.name || '-'} / 主政：${c.extData?.hostUnit || '-'}` : c.category !== 'SELF' ? `陳情人：${c.petitioner?.name || '-'}` : ''}
+                                                {c.category === 'A1' ? `主政單位：${c.extData?.hostUnit || '-'}` : (c.category === 'OTHER_UNIT' || c.category === 'A2') ? `陳情人：${c.petitioner?.name || '-'} / 主政：${c.extData?.hostUnit || '-'}` : c.category !== 'SELF' ? `陳情人：${c.petitioner?.name || '-'}` : ''}
                                             </div>
                                         )}
                                         {c.category !== 'A1' && <div className="text-sm text-slate-600 line-clamp-2 bg-slate-50/80 p-3 rounded-2xl mt-2">{c.content}</div>}
@@ -1794,7 +1797,8 @@
                             submitData.name = '';
                             submitData.content = '';
                             submitData.extData.recordDeadline = '';
-                        } else if (submitData.category === 'OTHER_UNIT') {
+                            submitData.extData.recordActualDate = '';
+                        } else if (submitData.category === 'OTHER_UNIT' || submitData.category === 'A2') {
                             submitData.extData.recordDeadline = '';
                             submitData.extData.recordActualDate = '';
                         }
@@ -1833,21 +1837,21 @@
                                             const baseDate = formData.extData.surveyDate || formData.extData.replyDate || formData.extData.receiveDate;
                                             let newDeadline = '';
                                             if (newCategory === 'A1') newDeadline = calculateMonthsDeadline(baseDate, 1);
-                                            else if (['SURVEY', 'REPLY', 'OTHER_UNIT', 'OTHER', 'SELF'].includes(newCategory)) newDeadline = calculateMonthsDeadline(baseDate, 2);
+                                            else if (['SURVEY', 'REPLY', 'A2', 'OTHER_UNIT', 'OTHER', 'SELF'].includes(newCategory)) newDeadline = calculateMonthsDeadline(baseDate, 2);
                                             setFormData(prev => ({
                                                 ...prev,
                                                 category: newCategory,
                                                 extData: {
                                                     ...prev.extData,
                                                     completionDeadline: newDeadline,
-                                                    recordDeadline: ['A1', 'REPLY', 'FORWARD', 'OTHER_UNIT'].includes(newCategory) ? '' : (prev.extData.surveyDate ? calculateWorkingDays(prev.extData.surveyDate, 3) : '')
+                                                    recordDeadline: ['A1', 'A2', 'REPLY', 'FORWARD', 'OTHER_UNIT'].includes(newCategory) ? '' : (prev.extData.surveyDate ? calculateWorkingDays(prev.extData.surveyDate, 3) : '')
                                                 }
                                             }));
                                         }}>
                                             {isSpecialMode ? (
                                                 <><option value="DIRECTOR">局長案</option><option value="TEMP">臨時交辦案件</option><option value="OTHER_SPECIAL">其他(特殊)</option></>
                                             ) : (
-                                                <><option value="SURVEY">會勘</option><option value="REPLY">回復</option><option value="A1">A1事故</option><option value="FORWARD">函轉</option><option value="SELF">自辦</option><option value="OTHER_UNIT">其他單位辦理</option><option value="OTHER">其他</option></>
+                                                <><option value="SURVEY">會勘</option><option value="REPLY">回復</option><option value="A1">A1事故</option><option value="A2">A2事故</option><option value="FORWARD">函轉</option><option value="SELF">自辦</option><option value="OTHER_UNIT">其他單位辦理</option><option value="OTHER">其他</option></>
                                             )}
                                         </select>
                                     </div>
@@ -1856,7 +1860,7 @@
                                         <input required type="date" className="w-full rounded-2xl px-4 py-3.5" value={formData.extData.receiveDate} onChange={e => {
                                             const val = e.target.value; handleExtData('receiveDate', val);
                                             if (formData.category === 'A1' && !formData.extData.surveyDate) handleExtData('completionDeadline', calculateMonthsDeadline(val, 1));
-                                            else if (['OTHER_UNIT', 'OTHER', 'REPLY', 'SELF'].includes(formData.category)) handleExtData('completionDeadline', calculateMonthsDeadline(val, 2));
+                                            else if (['OTHER_UNIT', 'A2', 'OTHER', 'REPLY', 'SELF'].includes(formData.category)) handleExtData('completionDeadline', calculateMonthsDeadline(val, 2));
                                         }} />
                                     </div>
                                     {!isSpecialMode && formData.category === 'OTHER' && (
@@ -1883,8 +1887,8 @@
                                                 </div>
                                             )}
 
-                                            {/* 其他單位辦理：保留「陳情人」與「主政單位」，移除「陳情單位」 */}
-                                            {formData.category === 'OTHER_UNIT' && (
+                                            {/* 其他單位辦理、A2事故：保留「陳情人」與「主政單位」 */}
+                                            {(formData.category === 'OTHER_UNIT' || formData.category === 'A2') && (
                                                 <>
                                                     <div className="space-y-1.5">
                                                         <label className="text-sm font-medium text-slate-600 px-1">陳情人</label>
@@ -1898,7 +1902,7 @@
                                             )}
 
                                             {/* 一般會勘、回復、函轉、其他：顯示「陳情人」 */}
-                                            {!['SELF', 'A1', 'OTHER_UNIT'].includes(formData.category) && (
+                                            {!['SELF', 'A1', 'A2', 'OTHER_UNIT'].includes(formData.category) && (
                                                 <div className="space-y-1.5">
                                                     <label className="text-sm font-medium text-slate-600 px-1">陳情人 (選填)</label>
                                                     <input type="text" className="w-full rounded-2xl px-4 py-3.5" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} placeholder="陳情人或依據單位" />
@@ -1992,7 +1996,7 @@
                                             <input type="datetime-local" className="w-full rounded-2xl px-4 py-3.5 bg-white border-slate-200" value={getDatetimeLocal(formData.extData.surveyDate)} onChange={e => {
                                                 const val = e.target.value;
                                                 handleExtData('surveyDate', val);
-                                                if (!['A1', 'OTHER_UNIT'].includes(formData.category)) {
+                                                if (!['A1', 'A2', 'OTHER_UNIT'].includes(formData.category)) {
                                                     handleExtData('recordDeadline', calculateWorkingDays(val, 3));
                                                 } else {
                                                     handleExtData('recordDeadline', '');
@@ -2000,13 +2004,13 @@
                                                 handleExtData('completionDeadline', calculateMonthsDeadline(val, formData.category === 'A1' ? 1 : 2));
                                             }} />
                                         </div>
-                                        {!['A1', 'OTHER_UNIT'].includes(formData.category) && (
+                                        {!['A1', 'A2', 'OTHER_UNIT'].includes(formData.category) && (
                                             <div className="space-y-1.5">
                                                 <label className="text-xs font-bold text-indigo-600 px-1">紀錄取號期限 (+3工作日)</label>
                                                 <input type="date" className="w-full rounded-xl px-3 py-2.5 bg-white border border-indigo-200" value={formData.extData.recordDeadline} onChange={e => handleExtData('recordDeadline', e.target.value)} />
                                             </div>
                                         )}
-                                        <div className={`space-y-1.5 ${['A1', 'OTHER_UNIT'].includes(formData.category) ? 'md:col-span-2' : ''}`}>
+                                        <div className={`space-y-1.5 ${['A1', 'A2', 'OTHER_UNIT'].includes(formData.category) ? 'md:col-span-2' : ''}`}>
                                             <label className="text-xs font-bold text-indigo-600 px-1">結案期限 (+{formData.category === 'A1' ? '1' : '2'}個月)</label>
                                             <input type="date" className="w-full rounded-xl px-3 py-2.5 bg-white border border-indigo-200" value={formData.extData.completionDeadline} onChange={e => handleExtData('completionDeadline', e.target.value)} />
                                         </div>
@@ -2036,6 +2040,7 @@
             const isReplyMode = !isSpecialMode && caseData.category === 'REPLY';
             const isForwardMode = !isSpecialMode && caseData.category === 'FORWARD';
             const isA1Mode = !isSpecialMode && caseData.category === 'A1';
+            const isA2Mode = !isSpecialMode && caseData.category === 'A2';
             const isOtherUnitMode = !isSpecialMode && caseData.category === 'OTHER_UNIT';
             const [editingHistoryIdx, setEditingHistoryIdx] = useState(null);
             const [editingHistoryContent, setEditingHistoryContent] = useState('');
@@ -2262,7 +2267,7 @@
                     if (isReplyMode) {
                         dataToSave.surveyDocNo = dataToSave.replyDocNo || dataToSave.surveyDocNo;
                     }
-                    if (isOtherUnitMode) {
+                    if (isA1Mode || isA2Mode || isOtherUnitMode) {
                         dataToSave.recordDeadline = '';
                         dataToSave.recordActualDate = '';
                     }
@@ -2442,7 +2447,7 @@
                                             <p className="text-slate-400">自辦案件 (無陳情人)</p>
                                         ) : isA1Mode ? (
                                             <p className="font-bold text-rose-700">主政單位：{currentStage?.extData?.hostUnit || caseData.extData?.hostUnit || '-'}</p>
-                                        ) : isOtherUnitMode ? (
+                                        ) : (isOtherUnitMode || isA2Mode) ? (
                                             <>
                                                 <p>陳情人：<span className="font-bold text-slate-700">{currentStage?.petitionerName || caseData.petitioner?.name || '-'}</span></p>
                                                 <p>主政單位：<span className="font-bold text-blue-700">{currentStage?.extData?.hostUnit || caseData.extData?.hostUnit || '-'}</span></p>
@@ -2591,7 +2596,7 @@
                                         {!isSpecialMode && !['SELF', 'A1'].includes(caseData.category) && (
                                             <div><label className="text-xs font-bold text-slate-500 block mb-1">陳情人 (選填)</label><input type="text" className="w-full rounded-xl px-3 py-2 border border-slate-300 bg-white" value={editBasicInfoData.petitionerName} onChange={e => setEditBasicInfoData({...editBasicInfoData, petitionerName: e.target.value})} /></div>
                                         )}
-                                        {!isSpecialMode && (isA1Mode || isOtherUnitMode) && (
+                                        {!isSpecialMode && (isA1Mode || isA2Mode || isOtherUnitMode) && (
                                             <div><label className="text-xs font-bold text-slate-500 block mb-1">主政單位 (選填)</label><input type="text" className="w-full rounded-xl px-3 py-2 border border-slate-300 bg-white" value={editBasicInfoData.hostUnit} onChange={e => setEditBasicInfoData({...editBasicInfoData, hostUnit: e.target.value})} /></div>
                                         )}
                                         {!isSpecialMode && isForwardMode && (
@@ -2609,7 +2614,7 @@
                                     <div className="grid grid-cols-2 gap-y-4 gap-x-2 text-sm">
                                         <div><span className="block text-xs font-bold text-slate-400 mb-0.5">收文/收件日期</span><span className="font-bold text-slate-700">{currentStage?.extData?.receiveDate || '-'}</span></div>
                                         <div><span className="block text-xs font-bold text-slate-400 mb-0.5">承辦人</span><span className="font-bold text-slate-700">{currentStage?.extData?.assignee || '未指派'}</span></div>
-                                        {!isSpecialMode && (isA1Mode || isOtherUnitMode) && (
+                                        {!isSpecialMode && (isA1Mode || isA2Mode || isOtherUnitMode) && (
                                             <div className="col-span-2"><span className="block text-xs font-bold text-slate-400 mb-0.5">主政單位</span><span className="font-bold text-slate-700">{currentStage?.extData?.hostUnit || '-'}</span></div>
                                         )}
                                         {!isSpecialMode && isForwardMode && (
@@ -2761,29 +2766,29 @@
                                         )}
                                     </>
                                 ) : (
-                                    /* 會勘、A1事故、自辦、其他單位辦理、其他 */
+                                    /* 會勘、A1事故、A2事故、自辦、其他單位辦理、其他 */
                                     <>
-                                        <div className={`space-y-1.5 ${isA1Mode ? 'md:col-span-2' : ''}`}>
+                                        <div className="space-y-1.5">
                                             <label className="text-sm font-medium text-slate-600 px-1">會勘時間</label>
                                             <input type="datetime-local" disabled={caseData.status==='CLOSED'} className="w-full rounded-2xl px-4 py-3.5 border border-slate-200" value={getDatetimeLocal(editExtData.surveyDate)} onChange={e => {
                                                 const val = e.target.value;
                                                 setEditExtData({
                                                     ...editExtData,
                                                     surveyDate: val,
-                                                    recordDeadline: (isA1Mode || isOtherUnitMode) ? '' : (val ? calculateWorkingDays(val, 3) : ''),
+                                                    recordDeadline: (isA1Mode || isA2Mode || isOtherUnitMode) ? '' : (val ? calculateWorkingDays(val, 3) : ''),
                                                     completionDeadline: val ? calculateMonthsDeadline(val, isA1Mode ? 1 : 2) : editExtData.completionDeadline
                                                 });
                                             }} />
                                         </div>
-                                        {/* A1事故、其他單位辦理：不需要「紀錄取號期限」欄位 */}
-                                        {!isA1Mode && !isOtherUnitMode && (
+                                        {/* A1事故、A2事故、其他單位辦理：不需要「紀錄取號期限」欄位 */}
+                                        {!isA1Mode && !isA2Mode && !isOtherUnitMode && (
                                             <div className="space-y-1.5">
                                                 <label className="text-sm font-medium text-slate-600 px-1">紀錄取號期限</label>
                                                 <input type="date" disabled={caseData.status==='CLOSED'} className="w-full rounded-2xl px-4 py-3.5 text-indigo-600 bg-indigo-50 border border-indigo-200" value={editExtData.recordDeadline || ''} onChange={e => setEditExtData({...editExtData, recordDeadline: e.target.value})} />
                                             </div>
                                         )}
-                                        {/* 其他單位辦理：不需要「紀錄實際取號日」欄位 */}
-                                        {!isOtherUnitMode && (
+                                        {/* A1事故、A2事故、其他單位辦理：不需要「紀錄實際取號日」欄位 */}
+                                        {!isA1Mode && !isA2Mode && !isOtherUnitMode && (
                                             <div className="space-y-1.5"><label className="text-sm font-medium text-slate-600 px-1">紀錄實際取號日</label><input type="date" disabled={caseData.status==='CLOSED'} className="w-full rounded-2xl px-4 py-3.5 border border-slate-200" value={editExtData.recordActualDate || ''} onChange={e => setEditExtData({...editExtData, recordActualDate: e.target.value})} /></div>
                                         )}
                                         <div className="space-y-1.5"><label className="text-sm font-medium text-slate-600 px-1">會勘紀錄文號</label><input type="text" disabled={caseData.status==='CLOSED'} className="w-full rounded-2xl px-4 py-3.5 border border-slate-200" value={editExtData.recordDocNo || ''} onChange={e => setEditExtData({...editExtData, recordDocNo: e.target.value})} /></div>
@@ -3184,7 +3189,7 @@
             const totalNotices = overdueCases.length + closingNotices.length;
 
             const categoryLabelMap = {
-                SURVEY: '會勘', REPLY: '回復', A1: 'A1事故', FORWARD: '函轉',
+                SURVEY: '會勘', REPLY: '回復', A1: 'A1事故', A2: 'A2事故', FORWARD: '函轉',
                 SELF: '自辦', OTHER_UNIT: '其他單位辦理', DIRECTOR: '局長案',
                 TEMP: '臨時交辦', OTHER_SPECIAL: '其他(特殊)', OTHER: '其他'
             };
@@ -3204,7 +3209,7 @@
                     '主政單位': c.extData?.hostUnit || '',
                     '承辦人(聯絡人)': c.extData?.assignee || '',
                     '會勘事由(陳情內容)': c.category === 'A1' ? '' : (c.content || ''),
-                    '紀錄取號期限': c.category === 'A1' ? '' : (c.extData?.recordDeadline || ''),
+                    '紀錄取號期限': ['A1', 'A2', 'OTHER_UNIT'].includes(c.category) ? '' : (c.extData?.recordDeadline || ''),
                     '會勘紀錄文號': ['REPLY', 'FORWARD'].includes(c.category) ? '' : (c.extData?.recordDocNo || ''),
                     '會勘決議事項': c.extData?.surveyResolution || c.extData?.replyContent || '',
                     '派工日期': c.extData?.dispatchDate || '',
