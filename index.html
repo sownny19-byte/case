@@ -54,10 +54,10 @@
         input:disabled, textarea:disabled, select:disabled { opacity: 0.7; cursor: not-allowed; }
         .animate-fade-in { animation: fadeIn 0.25s ease-out forwards; }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
-        .urgent-row { animation: pulse-red 2s infinite; }
-        @keyframes pulse-red { 0%, 100% { background-color: rgba(254,226,226,0.4); } 50% { background-color: rgba(254,226,226,0.8); } }
-        .warning-row { background-color: rgba(254,243,199,0.7); transition: background-color 0.3s; }
-        .warning-row:hover { background-color: rgba(254,243,199,1); }
+        .urgent-row { background-color: rgba(254,226,226,0.55); border-left: 3px solid #ef4444; transition: background-color 0.2s; }
+        .urgent-row:hover { background-color: rgba(254,226,226,0.9); }
+        .warning-row { background-color: rgba(254,243,199,0.65); transition: background-color 0.2s; }
+        .warning-row:hover { background-color: rgba(254,243,199,0.95); }
         .leaflet-tooltip { background: rgba(255,255,255,0.95); border: 1px solid #f1f5f9; box-shadow: 0 10px 40px -10px rgba(0,0,0,0.1); border-radius: 0.75rem; padding: 0.5rem 0.75rem; font-family: 'Noto Sans TC', sans-serif; }
         .leaflet-control-attribution { display: none; }
         .custom-cluster-icon { background: linear-gradient(135deg, var(--theme-primary), #4f46e5); color: #fff; font-weight: 900; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 15px rgba(99,102,241,0.4); border: 3px solid #fff; font-size: 15px; }
@@ -136,7 +136,7 @@
         const getDefaultStageName = (idx) => idx < 10 ? `第${CH_NUMS[idx]}階段` : `第${idx + 1}階段`;
 
         // ============================================================================
-        // 2. 工具函式區 (日期、排序、地理編碼、公文智慧解析、Excel 範本)
+        // 2. 工具函式區 (日期、排序、效能 Hooks、地理編碼、公文智慧解析、Excel 範本)
         // ============================================================================
         const hexToRgba = (hex, a = 0.12) => {
             if (!hex || !hex.startsWith('#')) return `rgba(99,102,241,${a})`;
@@ -147,35 +147,58 @@
             const d = new Date(date); if (!date || isNaN(d.getTime())) return '';
             return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         };
-        const getDatetimeLocal = (s) => s ? s.substring(0, 16) : '';
+        const getDatetimeLocal = (s) => s ? String(s).substring(0, 16) : '';
         const formatDateTime = (s) => {
             if (!s) return '-';
             const d = new Date(s); if (isNaN(d.getTime())) return s;
-            const base = getLocalISODate(d);
-            return (s.includes('T') || s.includes(' ')) ? `${base} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` : base;
+            const datePart = getLocalISODate(d);
+            return (String(s).includes('T') || String(s).includes(' ')) ? `${datePart} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}` : datePart;
         };
         const calculateWorkingDays = (s, add = 3) => {
             if (!s) return '';
-            const d = new Date(s.substring(0, 10)); if (isNaN(d.getTime())) return '';
-            let cnt = 0; while (cnt < add) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) cnt++; }
+            const d = new Date(String(s).substring(0, 10)); if (isNaN(d.getTime())) return '';
+            let n = 0; while (n < add) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) n++; }
             return getLocalISODate(d);
         };
-        const calculateMonthsDeadline = (s, m = 2) => {
+        const calculateMonthsDeadline = (s, add = 2) => {
             if (!s) return '';
-            const d = new Date(s.substring(0, 10)); if (isNaN(d.getTime())) return '';
-            d.setMonth(d.getMonth() + m); return getLocalISODate(d);
+            const d = new Date(String(s).substring(0, 10)); if (isNaN(d.getTime())) return '';
+            d.setMonth(d.getMonth() + add); return getLocalISODate(d);
         };
         const sortCases = (list) => !Array.isArray(list) ? [] : [...list].sort((a, b) => {
-            const getD = (c) => c.caseType === 'SPECIAL' ? (c.extData?.assignDate || c.extData?.receiveDate || c.createdAt) : (c.extData?.surveyDate || c.extData?.replyDate || c.extData?.receiveDate || c.createdAt);
-            return new Date(getD(b) || 0) - new Date(getD(a) || 0);
+            const g = (c) => c.caseType === 'SPECIAL' ? (c.extData?.assignDate || c.extData?.receiveDate || c.createdAt) : (c.extData?.surveyDate || c.extData?.replyDate || c.extData?.receiveDate || c.createdAt);
+            return new Date(g(b) || 0) - new Date(g(a) || 0);
         });
-        const getDeadlineStatus = (c) => {
-            if (c.status === 'CLOSED' || c.status === 'MERGED' || !c.extData?.completionDeadline) return 'SAFE';
-            const t = new Date(); t.setHours(0,0,0,0);
+        const getDeadlineInfo = (c, todayTime) => {
+            if (c.status === 'CLOSED' || c.status === 'MERGED' || !c.extData?.completionDeadline) return { status: 'SAFE', daysLeft: null };
+            const t = todayTime ?? (() => { const d = new Date(); d.setHours(0,0,0,0); return d.getTime(); })();
             const dl = new Date(c.extData.completionDeadline); dl.setHours(0,0,0,0);
-            const diff = Math.ceil((dl - t) / 86400000);
-            return diff < 0 ? 'OVERDUE' : diff <= 15 ? 'WARNING' : 'SAFE';
+            const diff = Math.ceil((dl.getTime() - t) / 86400000);
+            return { status: diff < 0 ? 'OVERDUE' : diff <= 15 ? 'WARNING' : 'SAFE', daysLeft: diff };
         };
+        const getDeadlineStatus = (c, todayTime) => getDeadlineInfo(c, todayTime).status;
+
+        // 效能優化 Hooks：偵測行動版（避免同時渲染雙份 DOM）與搜尋防抖
+        const useIsMobile = () => {
+            const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' ? window.innerWidth < 768 : false);
+            useEffect(() => {
+                const mq = window.matchMedia('(max-width: 767px)');
+                const onChange = (e) => setIsMobile(e.matches);
+                setIsMobile(mq.matches);
+                mq.addEventListener('change', onChange);
+                return () => mq.removeEventListener('change', onChange);
+            }, []);
+            return isMobile;
+        };
+        const useDebouncedValue = (value, delay = 180) => {
+            const [debounced, setDebounced] = useState(value);
+            useEffect(() => {
+                const t = setTimeout(() => setDebounced(value), delay);
+                return () => clearTimeout(t);
+            }, [value, delay]);
+            return debounced;
+        };
+
         const advancedGeocode = async (district, address) => {
             if (!address) return null;
             const tryQ = async (q) => {
@@ -193,6 +216,7 @@
             const road = clean.match(/^.*?[路街大道巷]/);
             return (road && road[0] !== clean) ? await tryQ(`桃園市${district}${road[0]}`) : null;
         };
+
         const parseRocDateTimeString = (raw, includeTime = true) => {
             if (!raw) return '';
             const s = raw.replace(/\s+/g, '');
@@ -213,6 +237,7 @@
             if (tm[1] === '上午' && hh === 12) hh = 0;
             return `${base}T${String(hh).padStart(2,'0')}:${String(mm).padStart(2,'0')}`;
         };
+
         const parseSurveyNoticeText = (rawText, sourceFileName = '會勘通知單') => {
             if (!rawText) return null;
             const text = rawText.replace(/\r\n/g, '\n').replace(/[\u200B-\u200D\uFEFF]/g, '');
@@ -235,6 +260,7 @@
                 extData: { receiveDate, surveyDocNo: docNo, surveyDate, assignee, recordDeadline: surveyDate ? calculateWorkingDays(surveyDate, 3) : '', completionDeadline: surveyDate ? calculateMonthsDeadline(surveyDate, 2) : calculateMonthsDeadline(receiveDate, 2), note: '' }
             };
         };
+
         const downloadStandardExcelTemplate = () => {
             const ws = XLSX.utils.json_to_sheet([{
                 '案件類型': '一般案件', '案件類別': '會勘', '收文/收件日期': '2026-09-24', '發文字號(會勘通知文號)': '桃交工字第1150077774號',
@@ -307,27 +333,23 @@
             return <span className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap ${cfg.color}`}>{category === 'OTHER' ? (customName || '其他') : cfg.label}</span>;
         };
 
-        const WarningBadge = ({ caseData }) => {
+        const WarningBadge = ({ caseData, dlInfo }) => {
             if (caseData.status === 'CLOSED' || caseData.status === 'MERGED') return <span className="text-slate-400 font-bold text-xs bg-slate-100 px-2 py-1 rounded-md border border-slate-200">無</span>;
-            const st = getDeadlineStatus(caseData);
-            if (st === 'OVERDUE') return <span className="bg-rose-100 text-rose-700 px-2 py-1 rounded-md font-bold text-xs flex items-center w-fit gap-1 whitespace-nowrap border border-rose-200"><Icon name="alert" size={14}/> 已逾期</span>;
-            if (st === 'WARNING') {
-                const t = new Date(); t.setHours(0,0,0,0);
-                const dl = new Date(caseData.extData.completionDeadline); dl.setHours(0,0,0,0);
-                return <span className="bg-amber-100 text-amber-700 px-2 py-1 rounded-md font-bold text-xs flex items-center w-fit gap-1 whitespace-nowrap border border-amber-200"><Icon name="clock" size={14}/> 剩 {Math.ceil((dl - t) / 86400000)} 天</span>;
-            }
+            const info = dlInfo || getDeadlineInfo(caseData);
+            if (info.status === 'OVERDUE') return <span className="bg-rose-100 text-rose-700 px-2 py-1 rounded-md font-bold text-xs flex items-center w-fit gap-1 whitespace-nowrap border border-rose-200"><Icon name="alert" size={14}/> 已逾期</span>;
+            if (info.status === 'WARNING') return <span className="bg-amber-100 text-amber-700 px-2 py-1 rounded-md font-bold text-xs flex items-center w-fit gap-1 whitespace-nowrap border border-amber-200"><Icon name="clock" size={14}/> 剩 {info.daysLeft} 天</span>;
             return <span className="bg-emerald-50 text-emerald-600 px-2 py-1 rounded-md font-bold text-xs border border-emerald-100 w-fit whitespace-nowrap">安全期</span>;
         };
 
-        const getRowStatusClass = (c) => (c.status === 'CLOSED' || c.status === 'MERGED') ? 'hover:bg-slate-50/80' : getDeadlineStatus(c) === 'OVERDUE' ? 'urgent-row hover:bg-rose-50' : getDeadlineStatus(c) === 'WARNING' ? 'warning-row' : 'hover:bg-slate-50/80';
-        const getDeadlineColor = (c) => (c.status === 'CLOSED' || c.status === 'MERGED') ? 'text-slate-500' : getDeadlineStatus(c) === 'OVERDUE' ? 'text-red-600 font-bold' : getDeadlineStatus(c) === 'WARNING' ? 'text-amber-600 font-bold' : 'text-slate-600';
+        const getRowStatusClass = (c, st) => (c.status === 'CLOSED' || c.status === 'MERGED') ? 'hover:bg-slate-50/80' : (st || getDeadlineStatus(c)) === 'OVERDUE' ? 'urgent-row' : (st || getDeadlineStatus(c)) === 'WARNING' ? 'warning-row' : 'hover:bg-slate-50/80';
+        const getDeadlineColor = (c, st) => (c.status === 'CLOSED' || c.status === 'MERGED') ? 'text-slate-500' : (st || getDeadlineStatus(c)) === 'OVERDUE' ? 'text-red-600 font-bold' : (st || getDeadlineStatus(c)) === 'WARNING' ? 'text-amber-600 font-bold' : 'text-slate-600';
 
         // ============================================================================
         // 4. 設定與匯入彈窗 (FirebaseConfigModal, ThemeSettingsModal, SmartImportModal)
         // ============================================================================
         const FirebaseConfigModal = ({ isOpen, onClose, currentConfig, onSave, onClear }) => {
             const [f, setF] = useState({ apiKey: '', authDomain: '', projectId: '', collectionName: 'my_cases' });
-            useEffect(() => { if (isOpen) setF({ apiKey: currentConfig?.apiKey || '', authDomain: currentConfig?.authDomain || '', projectId: currentConfig?.projectId || '', collectionName: currentConfig?.collectionName || 'my_cases' }); }, [isOpen, currentConfig]);
+            useEffect(() => { if (isOpen) setF({ apiKey: currentConfig?.apiKey||'', authDomain: currentConfig?.authDomain||'', projectId: currentConfig?.projectId||'', collectionName: currentConfig?.collectionName||'my_cases' }); }, [isOpen, currentConfig]);
             if (!isOpen) return null;
             return (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 animate-fade-in">
@@ -336,18 +358,18 @@
                             <h3 className="text-xl font-black text-slate-800 flex items-center gap-2"><span className="p-2 rounded-xl bg-indigo-50 text-primary"><Icon name="cloud"/></span> 雲端資料庫設定 (Firebase)</h3>
                             <button onClick={onClose} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
                         </div>
-                        <p className="text-xs text-slate-500 mb-5 bg-slate-50 p-3.5 rounded-2xl border border-slate-100">💡 填入 Firebase 專案金鑰即可啟用跨裝置雲端同步；留空則以單機模式儲存在瀏覽器中。</p>
-                        <form onSubmit={e => { e.preventDefault(); onSave({ apiKey: f.apiKey.trim(), authDomain: f.authDomain.trim() || `${f.projectId.trim()}.firebaseapp.com`, projectId: f.projectId.trim(), collectionName: f.collectionName.trim() || 'my_cases' }); }} className="space-y-4">
-                            <Field label="API Key *" labelClass="text-xs font-bold text-slate-600"><input required type="text" className="w-full rounded-xl px-4 py-3 text-sm font-mono border border-slate-200" value={f.apiKey} onChange={e => setF({...f, apiKey: e.target.value})} /></Field>
-                            <Field label="Project ID *" labelClass="text-xs font-bold text-slate-600"><input required type="text" className="w-full rounded-xl px-4 py-3 text-sm font-mono border border-slate-200" value={f.projectId} onChange={e => setF({...f, projectId: e.target.value})} /></Field>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <Field label="Auth Domain (選填)" labelClass="text-xs font-bold text-slate-600"><input type="text" className="w-full rounded-xl px-4 py-3 text-sm font-mono border border-slate-200" value={f.authDomain} onChange={e => setF({...f, authDomain: e.target.value})} /></Field>
-                                <Field label="集合名稱 (Collection)" labelClass="text-xs font-bold text-slate-600"><input type="text" className="w-full rounded-xl px-4 py-3 text-sm font-mono border border-slate-200" value={f.collectionName} onChange={e => setF({...f, collectionName: e.target.value})} /></Field>
+                        <p className="text-xs text-slate-500 mb-5 bg-slate-50 p-3.5 rounded-2xl border border-slate-100">💡 填入 Firebase 金鑰即可啟用跨裝置即時同步；留空則以單機瀏覽器模式運作。</p>
+                        <form onSubmit={e => { e.preventDefault(); onSave({ apiKey: f.apiKey.trim(), projectId: f.projectId.trim(), authDomain: f.authDomain.trim() || `${f.projectId.trim()}.firebaseapp.com`, collectionName: f.collectionName.trim() || 'my_cases' }); }} className="space-y-4">
+                            <Field label="API Key *" labelClass="text-xs font-bold text-slate-600"><input required type="text" className="w-full rounded-xl px-4 py-2.5 text-sm font-mono border border-slate-200" value={f.apiKey} onChange={e => setF({...f, apiKey: e.target.value})} /></Field>
+                            <Field label="Project ID *" labelClass="text-xs font-bold text-slate-600"><input required type="text" className="w-full rounded-xl px-4 py-2.5 text-sm font-mono border border-slate-200" value={f.projectId} onChange={e => setF({...f, projectId: e.target.value})} /></Field>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <Field label="Auth Domain (選填)" labelClass="text-xs font-bold text-slate-600"><input type="text" className="w-full rounded-xl px-4 py-2.5 text-sm font-mono border border-slate-200" value={f.authDomain} onChange={e => setF({...f, authDomain: e.target.value})} /></Field>
+                                <Field label="集合名稱 (Collection)" labelClass="text-xs font-bold text-slate-600"><input type="text" className="w-full rounded-xl px-4 py-2.5 text-sm font-mono border border-slate-200" value={f.collectionName} onChange={e => setF({...f, collectionName: e.target.value})} /></Field>
                             </div>
-                            <div className="flex flex-col sm:flex-row gap-2.5 pt-4 border-t border-slate-100">
-                                {currentConfig?.apiKey && <button type="button" onClick={onClear} className="px-4 py-3 bg-rose-50 text-rose-600 rounded-xl font-bold text-sm">切換回單機模式</button>}
-                                <button type="button" onClick={onClose} className="flex-1 px-4 py-3 bg-slate-100 text-slate-600 rounded-xl font-bold text-sm">取消</button>
-                                <button type="submit" className="flex-1 px-4 py-3 bg-primary text-white rounded-xl font-bold text-sm shadow-md">儲存並連線</button>
+                            <div className="flex flex-wrap gap-2.5 pt-4 border-t border-slate-100">
+                                {currentConfig?.apiKey && <button type="button" onClick={onClear} className="px-4 py-2.5 bg-rose-50 text-rose-600 rounded-xl font-bold text-sm">切回單機</button>}
+                                <button type="button" onClick={onClose} className="flex-1 py-2.5 bg-slate-100 text-slate-600 rounded-xl font-bold text-sm">取消</button>
+                                <button type="submit" className="flex-1 py-2.5 bg-primary text-white rounded-xl font-bold text-sm shadow-md">儲存並連線</button>
                             </div>
                         </form>
                     </div>
@@ -357,39 +379,39 @@
 
         const ThemeSettingsModal = ({ isOpen, onClose, themeConfig, onUpdateTheme, onResetTheme }) => {
             if (!isOpen) return null;
-            const fields = [['primary','主題強調色'], ['surface','系統背景底色'], ['sidebar','側邊欄背景'], ['card','卡片背景'], ['text','主要文字色'], ['input','輸入框底色']];
+            const fields = [['primary','主題強調色'],['surface','系統背景底色'],['sidebar','側邊欄背景'],['card','卡片面板背景'],['text','主要文字顏色'],['input','輸入框底色']];
             return (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 animate-fade-in">
                     <div className="bg-white rounded-3xl shadow-float max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 md:p-8 border border-slate-100">
                         <div className="flex justify-between items-center mb-5">
-                            <h3 className="text-xl font-black text-slate-800 flex items-center gap-2"><span className="p-2 rounded-xl bg-indigo-50 text-primary"><Icon name="palette"/></span> 面板風格與自訂配色</h3>
-                            <button onClick={onClose} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
+                            <h3 className="text-xl font-black text-slate-800 flex items-center gap-2"><span className="p-2 rounded-xl bg-indigo-50 text-primary"><Icon name="palette"/></span> 面板風格與配色</h3>
+                            <button onClick={onClose} className="text-slate-400 font-bold">✕</button>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 mb-6">
                             {THEME_PRESETS.map(p => (
                                 <button key={p.id} type="button" onClick={() => onUpdateTheme(p)} style={{ backgroundColor: p.surface }} className={`p-3 rounded-2xl border text-left flex flex-col gap-2 ${themeConfig.id === p.id ? 'border-primary ring-2 ring-primary/30' : 'border-slate-200'}`}>
-                                    <div className="flex gap-1.5"><span className="w-4 h-4 rounded-full border border-white" style={{ backgroundColor: p.primary }}/><span className="w-3 h-3 rounded-full border border-slate-300" style={{ backgroundColor: p.card }}/></div>
+                                    <div className="flex gap-1"><span className="w-4 h-4 rounded-full border border-white" style={{ backgroundColor: p.primary }}/><span className="w-3 h-3 rounded-full border border-slate-300" style={{ backgroundColor: p.card }}/></div>
                                     <span className="text-xs font-bold truncate" style={{ color: p.text }}>{p.name}</span>
                                 </button>
                             ))}
                         </div>
-                        <div className="border-t border-slate-100 pt-5 mb-6">
+                        <div className="border-t border-slate-100 pt-4 mb-5">
                             <div className="flex justify-between items-center mb-3">
-                                <span className="text-xs font-bold text-slate-400">自訂各介面顏色</span>
-                                <label className="flex items-center gap-2 text-xs font-bold text-slate-600 cursor-pointer"><input type="checkbox" checked={!!themeConfig.isDark} onChange={e => onUpdateTheme({...themeConfig, id:'custom', isDark: e.target.checked})} /> 深色模式邊框微調</label>
+                                <span className="text-xs font-bold text-slate-400">自訂區域色彩</span>
+                                <label className="flex items-center gap-1.5 text-xs font-bold text-slate-600 cursor-pointer"><input type="checkbox" checked={!!themeConfig.isDark} onChange={e => onUpdateTheme({ ...themeConfig, id: 'custom', isDark: e.target.checked })} /> 深色模式邊框微調</label>
                             </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                 {fields.map(([k, lbl]) => (
-                                    <div key={k} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 border border-slate-200">
+                                    <div key={k} className="flex items-center justify-between p-2.5 rounded-2xl bg-slate-50 border border-slate-200">
                                         <div><div className="text-xs font-bold text-slate-700">{lbl}</div><div className="text-[11px] font-mono text-slate-400">{themeConfig[k]}</div></div>
-                                        <input type="color" value={themeConfig[k] || '#ffffff'} onChange={e => onUpdateTheme({...themeConfig, id:'custom', [k]: e.target.value})} className="w-9 h-9 rounded-xl cursor-pointer bg-transparent" />
+                                        <input type="color" value={themeConfig[k] || '#ffffff'} onChange={e => onUpdateTheme({ ...themeConfig, id: 'custom', [k]: e.target.value })} className="w-8 h-8 rounded-lg cursor-pointer border-0 bg-transparent" />
                                     </div>
                                 ))}
                             </div>
                         </div>
-                        <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
-                            <button onClick={onResetTheme} className="px-4 py-2.5 bg-slate-100 text-slate-600 rounded-xl font-bold text-sm">恢復預設</button>
-                            <button onClick={onClose} className="px-6 py-2.5 bg-primary text-white rounded-xl font-bold text-sm shadow-md">完成設定</button>
+                        <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
+                            <button onClick={onResetTheme} className="px-4 py-2 bg-slate-100 text-slate-600 rounded-xl font-bold text-sm">恢復預設</button>
+                            <button onClick={onClose} className="px-6 py-2 bg-primary text-white rounded-xl font-bold text-sm">完成</button>
                         </div>
                     </div>
                 </div>
@@ -401,7 +423,7 @@
             const [busy, setBusy] = useState(false);
             const [status, setStatus] = useState('');
             const [rawText, setRawText] = useState('');
-            const [showRaw, setShowRaw] = useState(false);
+            const [showText, setShowText] = useState(false);
             const fileRef = useRef(null);
 
             useEffect(() => {
@@ -409,7 +431,8 @@
                 const onPaste = async (e) => {
                     for (const it of (e.clipboardData?.items || [])) {
                         if (it.type.startsWith('image/')) {
-                            const b = it.getAsFile(); if (b) await processFiles([new File([b], `截圖_${Date.now()}.png`, { type: b.type })]);
+                            const blob = it.getAsFile();
+                            if (blob) await processFiles([new File([blob], `截圖_${Date.now()}.png`, { type: blob.type })]);
                         }
                     }
                 };
@@ -422,44 +445,52 @@
             const processFiles = async (fileList) => {
                 const files = Array.from(fileList || []); if (!files.length) return;
                 setBusy(true); const added = [];
-                const revCat = { '會勘':'SURVEY','回復':'REPLY','A1事故':'A1','A1':'A1','A2事故':'A2','A2':'A2','函轉':'FORWARD','自辦':'SELF','其他單位辦理':'OTHER_UNIT','局長案':'DIRECTOR','臨時交辦':'TEMP','其他(特殊)':'OTHER_SPECIAL' };
+                const revCat = Object.fromEntries(Object.entries(CATEGORIES).map(([k, v]) => [v.label, k]));
+                Object.assign(revCat, { 'A1': 'A1', 'A2': 'A2' });
                 try {
                     for (const file of files) {
-                        const ln = file.name.toLowerCase(); setStatus(`正在解析：${file.name}...`);
-                        if (ln.endsWith('.pdf') || file.type === 'application/pdf') {
+                        const name = file.name.toLowerCase();
+                        setStatus(`正在解析：${file.name}...`);
+                        if (name.endsWith('.pdf') || file.type === 'application/pdf') {
                             const pdf = await window.pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
                             let txt = '';
                             for (let p = 1; p <= pdf.numPages; p++) {
-                                const c = await (await pdf.getPage(p)).getTextContent();
+                                const content = await (await pdf.getPage(p)).getTextContent();
                                 const map = new Map();
-                                c.items.forEach(it => { const y = Math.round(it.transform[5]/6)*6; if (!map.has(y)) map.set(y, []); map.get(y).push({ x: it.transform[4], s: it.str }); });
+                                content.items.forEach(it => { const y = Math.round(it.transform[5]/6)*6; if (!map.has(y)) map.set(y, []); map.get(y).push({ x: it.transform[4], s: it.str }); });
                                 txt += Array.from(map.keys()).sort((a,b)=>b-a).map(y => map.get(y).sort((a,b)=>a.x-b.x).map(r=>r.s).join(' ')).join('\n') + '\n';
                             }
                             const parsed = parseSurveyNoticeText(txt, file.name); if (parsed) added.push(parsed);
-                        } else if (/\.(xlsx|xls|csv)$/i.test(ln)) {
+                        } else if (/\.(xlsx|xls|csv)$/.test(name)) {
                             const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
                             const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
-                            rows.forEach((row, i) => {
-                                const g = (ks) => { for (const k of ks) if (row[k] !== undefined && String(row[k]).trim()) return String(row[k]).trim(); return ''; };
+                            rows.forEach((r, idx) => {
+                                const g = (ks) => { for (const k of ks) if (r[k] !== undefined && String(r[k]).trim()) return String(r[k]).trim(); return ''; };
                                 const docNo = g(['發文字號(會勘通知文號)','會勘通知文號','發文字號','文號']);
                                 const content = g(['會勘事由(陳情內容)','會勘事由','陳情內容','交辦內容','事由']);
                                 const address = g(['會勘地點(詳細地點)','會勘地點','詳細地點','地點','地址']);
                                 if (!content && !address && !docNo) return;
-                                const pet = g(['陳情人(依據單位)','陳情人','依據單位','主政單位']);
-                                const assignee = g(['承辦人(聯絡人)','承辦人','聯絡人']).replace(/[\d\-\(\)#＃EXText分機轉\s:：/]+$/g,'').replace(/(行政助理|專案助理|工程員|科員|技士|技佐|股長).*$/,'').trim();
-                                const rSD = g(['會勘時間','會勘日期']); const surveyDate = parseRocDateTimeString(rSD, true) || rSD.replace(' ','T').substring(0,16);
-                                const receiveDate = parseRocDateTimeString(g(['收文/收件日期','收文日期','收件日期','發文日期']), false) || getLocalISODate();
-                                const district = g(['行政區','區別']) || TAOYUAN_DISTRICTS.find(d => `${address} ${content}`.includes(d)) || '桃園區';
+                                const pet = g(['陳情人(依據單位)','陳情人','依據單位']);
+                                const asg = g(['承辦人(聯絡人)','承辦人','聯絡人']).replace(/[\d\-\(\)#＃EXText分機轉\s:：/]+$/g,'').replace(/(行政助理|專案助理|業務助理|工程員|科員|技士|技佐|股長).*$/,'').trim();
+                                const sDate = parseRocDateTimeString(g(['會勘時間','會勘日期']), true) || g(['會勘時間','會勘日期']).replace(' ','T').substring(0,16);
+                                const rDate = parseRocDateTimeString(g(['收文/收件日期','收文日期','收件日期']), false) || getLocalISODate();
+                                const dist = g(['行政區','區別']) || TAOYUAN_DISTRICTS.find(d => `${address} ${content}`.includes(d)) || '桃園區';
                                 const caseType = g(['案件類型']).includes('特殊') ? 'SPECIAL' : 'NORMAL';
-                                const category = revCat[g(['案件類別','類別'])] || (caseType === 'SPECIAL' ? 'DIRECTOR' : 'SURVEY');
+                                const cat = revCat[g(['案件類別','類別'])] || (caseType === 'SPECIAL' ? 'DIRECTOR' : 'SURVEY');
                                 added.push({
-                                    _sourceFile: `${file.name} (第${i+1}列)`, caseType, category, status: (g(['狀態'])==='已結案'||category==='FORWARD')?'CLOSED':'PENDING',
-                                    name: category==='A1' ? '' : pet, district, address: address || content, content: category==='A1' ? '' : (content || address),
-                                    extData: { receiveDate, surveyDocNo: docNo, replyDocNo: category==='REPLY'?docNo:'', surveyDate: ['REPLY','FORWARD'].includes(category)?'':surveyDate, assignee, hostUnit: g(['主政單位']) || (category==='A1'?pet:''), recordDeadline: (surveyDate && !['A1','A2','OTHER_UNIT'].includes(category)) ? calculateWorkingDays(surveyDate,3) : '', completionDeadline: g(['結案期限']) || calculateMonthsDeadline(surveyDate || receiveDate, category==='A1'?1:2), dispatchDate: g(['派工日期']), completionDate: g(['實際結案日期','結案日期']) || (category==='FORWARD'?getLocalISODate():''), note: g(['備註','備註事項']) }
+                                    _sourceFile: `${file.name} (第${idx+1}列)`, caseType, category: cat, status: (g(['狀態'])==='已結案' || cat==='FORWARD') ? 'CLOSED' : 'PENDING',
+                                    name: cat==='A1' ? '' : pet, district: dist, address: address || content, content: cat==='A1' ? '' : (content || address),
+                                    extData: {
+                                        receiveDate: rDate, surveyDocNo: docNo, replyDocNo: cat==='REPLY' ? docNo : '', surveyDate: ['REPLY','FORWARD'].includes(cat) ? '' : sDate,
+                                        assignee: asg, hostUnit: g(['主政單位']) || (cat==='A1' ? pet : ''),
+                                        recordDeadline: (sDate && !['A1','A2','OTHER_UNIT','REPLY','FORWARD'].includes(cat)) ? calculateWorkingDays(sDate,3) : '',
+                                        completionDeadline: g(['結案期限']) || calculateMonthsDeadline(sDate || rDate, cat==='A1' ? 1 : 2),
+                                        dispatchDate: g(['派工日期']), completionDate: g(['實際結案日期','結案日期']) || (cat==='FORWARD' ? getLocalISODate() : ''), note: g(['備註','備註事項'])
+                                    }
                                 });
                             });
-                        } else if (file.type.startsWith('image/') || /\.(png|jpe?g|bmp|webp)$/i.test(ln)) {
-                            const res = await window.Tesseract.recognize(file, 'chi_tra+eng', { logger: m => { if (m.status==='recognizing text') setStatus(`辨識截圖 (${Math.round((m.progress||0)*100)}%)...`); } });
+                        } else if (file.type.startsWith('image/') || /\.(png|jpe?g|bmp|webp)$/.test(name)) {
+                            const res = await window.Tesseract.recognize(file, 'chi_tra+eng', { logger: m => { if (m.status==='recognizing text') setStatus(`OCR 辨識中 (${Math.round((m.progress||0)*100)}%)...`); } });
                             const parsed = parseSurveyNoticeText(res?.data?.text || '', file.name); if (parsed) added.push(parsed);
                         }
                     }
@@ -467,59 +498,55 @@
                 } catch (e) { console.error(e); } finally { setBusy(false); setStatus(''); if (fileRef.current) fileRef.current.value = null; }
             };
 
-            const upd = (idx, f, v, isExt) => setItems(p => p.map((it, i) => i !== idx ? it : isExt ? { ...it, extData: { ...it.extData, [f]: v, ...(f==='surveyDate'&&v ? { recordDeadline: calculateWorkingDays(v,3), completionDeadline: calculateMonthsDeadline(v,2) } : {}) } } : { ...it, [f]: v }));
+            const upd = (idx, k, v, ext = false) => setItems(p => p.map((it, i) => i !== idx ? it : ext
+                ? { ...it, extData: { ...it.extData, [k]: v, ...(k==='surveyDate' && v ? { recordDeadline: calculateWorkingDays(v,3), completionDeadline: calculateMonthsDeadline(v,2) } : {}) } }
+                : { ...it, [k]: v }));
 
             return (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-3 md:p-6 animate-fade-in">
-                    <div className="bg-white rounded-3xl shadow-float max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-100">
-                        <div className="p-6 border-b border-slate-100 flex flex-wrap justify-between items-center gap-3">
+                    <div className="bg-white rounded-3xl shadow-float max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+                        <div className="p-5 border-b border-slate-100 flex flex-wrap justify-between items-center gap-3">
                             <div>
-                                <h3 className="text-xl font-black text-slate-800 flex items-center gap-2"><span className="p-2 rounded-xl bg-indigo-50 text-primary"><Icon name="sparkles"/></span> 智慧匯入中心 (PDF / 截圖OCR / Excel / CSV)</h3>
-                                <p className="text-xs text-slate-400 mt-1">自動擷取發文字號、會勘事由、地點、依據單位(陳情人)、聯絡人姓名(承辦人)、會勘時間</p>
+                                <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><span className="p-1.5 rounded-xl bg-indigo-50 text-primary"><Icon name="sparkles"/></span> 智慧匯入中心 (PDF / 截圖OCR / Excel / CSV)</h3>
+                                <p className="text-xs text-slate-400 mt-0.5">支援拖曳檔案或按 Ctrl+V 直接貼上截圖自動辨識</p>
                             </div>
                             <div className="flex items-center gap-2">
-                                <button onClick={downloadStandardExcelTemplate} className="px-3.5 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1"><Icon name="download" size={14}/> Excel 範本</button>
-                                <button onClick={() => { const p = parseSurveyNoticeText(`桃園市政府交通局會勘通知單\n發文日期:中華民國115年9月24日\n發文字號:桃交工字第1150077774號\n會勘事由:本市龜山區民生北路一段395號交通改善一案\n會勘時間:中華民國115年10月7日(星期三)下午3時30分\n會勘地點:本市龜山區民生北路一段395號前\n聯絡人及電話:劉瑞華行政助理 03-3322101#6870\n備註:一、依據本市市議員孫韻璇服務處115年9月15日函辦理。`, '範例會勘通知單.pdf'); if (p) setItems(prev => [p, ...prev]); }} className="px-3.5 py-2 bg-indigo-50 text-primary border border-indigo-200 rounded-xl text-xs font-bold">載入範例公文</button>
-                                <button onClick={onClose} className="text-slate-400 hover:text-slate-600 p-1.5 font-bold">✕</button>
+                                <button onClick={downloadStandardExcelTemplate} className="px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1"><Icon name="download" size={14}/> Excel 範本</button>
+                                <button onClick={() => { const p = parseSurveyNoticeText("發文字號:桃交工字第1150077774號\n發文日期:中華民國115年9月24日\n會勘事由:本市龜山區民生北路一段395號交通改善一案\n會勘時間:中華民國115年10月7日(星期三)下午3時30分\n會勘地點:本市龜山區民生北路一段395號前\n聯絡人及電話:劉瑞華行政助理 03-3322101#6870\n備註:依據本市市議員孫韻璇服務處115年9月15日函辦理。", '範例會勘通知單.pdf'); if (p) setItems(prev => [p, ...prev]); }} className="px-3 py-1.5 bg-indigo-50 text-primary border border-indigo-200 rounded-xl text-xs font-bold">載入範例</button>
+                                <button onClick={onClose} className="text-slate-400 font-bold px-1">✕</button>
                             </div>
                         </div>
-                        <div className="p-6 overflow-y-auto flex-1 space-y-5">
-                            <div onClick={() => !busy && fileRef.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!busy) processFiles(e.dataTransfer.files); }} className="border-2 border-dashed border-slate-300 hover:border-primary rounded-3xl p-6 text-center cursor-pointer transition-all">
+                        <div className="p-5 overflow-y-auto flex-1 space-y-5">
+                            <div onClick={() => !busy && fileRef.current?.click()} onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); if (!busy) processFiles(e.dataTransfer.files); }} className="border-2 border-dashed border-slate-300 hover:border-primary rounded-3xl p-6 text-center cursor-pointer">
                                 <input ref={fileRef} type="file" multiple accept=".pdf,.xlsx,.xls,.csv,image/*" className="hidden" onChange={e => processFiles(e.target.files)} />
-                                {busy ? <div className="py-3 text-sm font-bold text-primary animate-pulse">{status || '解析中...'}</div> : (
-                                    <div className="space-y-1.5">
-                                        <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-primary flex items-center justify-center mx-auto"><Icon name="upload"/></div>
-                                        <div className="text-sm font-bold text-slate-700">點擊選擇、拖曳檔案，或按 <kbd className="px-2 py-0.5 bg-slate-200 rounded text-xs">Ctrl + V</kbd> 貼上截圖</div>
-                                        <div className="text-xs text-slate-400">支援：PDF (.pdf)、圖片 (.png/.jpg)、Excel (.xlsx/.xls)、CSV (.csv)</div>
-                                    </div>
-                                )}
+                                {busy ? <div className="py-3 text-sm font-bold text-primary">{status || '解析中...'}</div> : <div className="space-y-1"><div className="text-sm font-bold text-slate-700">點擊選檔、拖曳至此，或按 Ctrl+V 貼上截圖</div><div className="text-xs text-slate-400">支援 .pdf / .png / .jpg / .xlsx / .csv</div></div>}
                             </div>
                             <div>
-                                <button onClick={() => setShowRaw(!showRaw)} className="text-xs font-bold text-primary hover:underline flex items-center gap-1"><Icon name="file" size={14}/> {showRaw ? '隱藏文字貼上區' : '直接貼上公文文字進行解析'}</button>
-                                {showRaw && (
-                                    <div className="mt-2 bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-2">
-                                        <textarea rows="3" placeholder="貼上會勘通知單文字..." className="w-full rounded-xl p-3 text-xs bg-white border border-slate-200" value={rawText} onChange={e => setRawText(e.target.value)} />
-                                        <div className="flex justify-end"><button onClick={() => { const p = parseSurveyNoticeText(rawText, '文字貼上'); if (p) { setItems(prev => [p, ...prev]); setRawText(''); setShowRaw(false); } }} className="px-4 py-2 bg-primary text-white rounded-xl text-xs font-bold">立即辨識</button></div>
+                                <button onClick={() => setShowText(!showText)} className="text-xs font-bold text-primary hover:underline">{showText ? '隱藏文字貼上區' : '或直接貼上公文文字進行解析'}</button>
+                                {showText && (
+                                    <div className="mt-2 space-y-2 bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                                        <textarea rows="3" className="w-full rounded-xl p-2.5 text-xs bg-white border border-slate-200" placeholder="貼上會勘通知單文字..." value={rawText} onChange={e => setRawText(e.target.value)} />
+                                        <div className="flex justify-end"><button onClick={() => { const p = parseSurveyNoticeText(rawText, '文字貼上'); if (p) { setItems(prev => [p, ...prev]); setRawText(''); setShowText(false); } }} className="px-4 py-1.5 bg-primary text-white rounded-xl text-xs font-bold">立即辨識</button></div>
                                     </div>
                                 )}
                             </div>
                             {items.length > 0 && (
                                 <div className="space-y-3">
-                                    <div className="flex justify-between items-center"><span className="text-sm font-black text-slate-700">待匯入案件 ({items.length} 筆)</span><button onClick={() => setItems([])} className="text-xs font-bold text-rose-500">清空全部</button></div>
+                                    <div className="flex justify-between items-center"><span className="text-sm font-black text-slate-700">待匯入案件 ({items.length} 筆)</span><button onClick={() => setItems([])} className="text-xs font-bold text-rose-500">清空</button></div>
                                     {items.map((it, idx) => (
-                                        <div key={idx} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                                        <div key={idx} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
                                             <div className="flex justify-between items-center border-b border-slate-200 pb-2">
-                                                <span className="font-bold text-primary bg-indigo-50 px-2.5 py-1 rounded-lg">來源：{it._sourceFile}</span>
-                                                <button onClick={() => setItems(p => p.filter((_, i) => i !== idx))} className="font-bold text-rose-500">移除</button>
+                                                <span className="font-bold text-primary bg-indigo-50 px-2 py-0.5 rounded-lg">{it._sourceFile}</span>
+                                                <button onClick={() => setItems(p => p.filter((_, i) => i !== idx))} className="text-rose-500 font-bold">移除</button>
                                             </div>
                                             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                                                <Field label="通知文號" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-2 bg-white border border-slate-200" value={it.extData.surveyDocNo} onChange={e => upd(idx,'surveyDocNo',e.target.value,true)} /></Field>
-                                                <Field label="會勘時間" labelClass="font-bold text-slate-500"><input type="datetime-local" className="w-full rounded-xl px-3 py-2 bg-white border border-slate-200" value={getDatetimeLocal(it.extData.surveyDate)} onChange={e => upd(idx,'surveyDate',e.target.value,true)} /></Field>
-                                                <Field label="承辦人" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-2 bg-white border border-slate-200" value={it.extData.assignee} onChange={e => upd(idx,'assignee',e.target.value,true)} /></Field>
-                                                <Field label="陳情人" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-2 bg-white border border-slate-200" value={it.name} onChange={e => upd(idx,'name',e.target.value,false)} /></Field>
-                                                <Field label="行政區" labelClass="font-bold text-slate-500"><select className="w-full rounded-xl px-3 py-2 bg-white border border-slate-200" value={it.district} onChange={e => upd(idx,'district',e.target.value,false)}>{TAOYUAN_DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}</select></Field>
-                                                <Field label="詳細地點" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-2 bg-white border border-slate-200" value={it.address} onChange={e => upd(idx,'address',e.target.value,false)} /></Field>
-                                                <Field label="陳情內容" className="md:col-span-3" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-2 bg-white border border-slate-200" value={it.content} onChange={e => upd(idx,'content',e.target.value,false)} /></Field>
+                                                <Field label="通知文號" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-1.5 bg-white border border-slate-200" value={it.extData.surveyDocNo} onChange={e => upd(idx,'surveyDocNo',e.target.value,true)} /></Field>
+                                                <Field label="會勘時間" labelClass="font-bold text-slate-500"><input type="datetime-local" className="w-full rounded-xl px-3 py-1.5 bg-white border border-slate-200" value={getDatetimeLocal(it.extData.surveyDate)} onChange={e => upd(idx,'surveyDate',e.target.value,true)} /></Field>
+                                                <Field label="承辦人" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-1.5 bg-white border border-slate-200" value={it.extData.assignee} onChange={e => upd(idx,'assignee',e.target.value,true)} /></Field>
+                                                <Field label="陳情人" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-1.5 bg-white border border-slate-200" value={it.name} onChange={e => upd(idx,'name',e.target.value)} /></Field>
+                                                <Field label="行政區" labelClass="font-bold text-slate-500"><select className="w-full rounded-xl px-3 py-1.5 bg-white border border-slate-200" value={it.district} onChange={e => upd(idx,'district',e.target.value)}>{TAOYUAN_DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}</select></Field>
+                                                <Field label="詳細地點" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-1.5 bg-white border border-slate-200" value={it.address} onChange={e => upd(idx,'address',e.target.value)} /></Field>
+                                                <Field label="事由內容" className="md:col-span-3" labelClass="font-bold text-slate-500"><input type="text" className="w-full rounded-xl px-3 py-1.5 bg-white border border-slate-200" value={it.content} onChange={e => upd(idx,'content',e.target.value)} /></Field>
                                             </div>
                                         </div>
                                     ))}
@@ -528,7 +555,7 @@
                         </div>
                         <div className="p-5 border-t border-slate-100 flex justify-end gap-3 bg-slate-50/50">
                             <button onClick={onClose} className="px-5 py-2.5 bg-white border border-slate-200 text-slate-600 rounded-xl font-bold text-sm">取消</button>
-                            <button disabled={!items.length || busy} onClick={async () => { await onConfirmImport(items); setItems([]); onClose(); }} className="px-6 py-2.5 bg-primary text-white rounded-xl font-bold text-sm shadow-md disabled:opacity-40">確認匯入 ({items.length} 筆)</button>
+                            <button disabled={!items.length || busy} onClick={async () => { await onConfirmImport(items); setItems([]); onClose(); }} className="px-6 py-2.5 bg-primary text-white rounded-xl font-bold text-sm disabled:opacity-40">確認匯入 ({items.length} 筆)</button>
                         </div>
                     </div>
                 </div>
@@ -539,24 +566,23 @@
         // 5. 地圖與行事曆元件 (LocationPicker, CaseMap, CalendarView)
         // ============================================================================
         const LocationPicker = ({ lat, lng, onChange, readOnly = false, defaultHeight = 300 }) => {
-            const mapRef = useRef(null), instRef = useRef(null), markerRef = useRef(null);
-            const [h, setH] = useState(defaultHeight);
-            const [dragging, setDragging] = useState(false);
+            const mapRef = useRef(null), instRef = useRef(null), markRef = useRef(null);
+            const [h, setH] = useState(defaultHeight), [resizing, setResizing] = useState(false);
 
             useEffect(() => {
                 if (!mapRef.current) return;
                 if (!instRef.current) {
                     const map = L.map(mapRef.current).setView([lat, lng], 16);
                     L.tileLayer('https://mt1.google.com/vt/lyrs=m&hl=zh-TW&x={x}&y={y}&z={z}', { maxZoom: 20 }).addTo(map);
-                    const icon = L.divIcon({ html: `<div style="width:24px;height:24px;background:#ef4444;border-radius:50%;border:4px solid #fff;box-shadow:0 4px 10px rgba(0,0,0,.4)"></div>`, className: '', iconSize: [24,24], iconAnchor: [12,12] });
-                    const marker = L.marker([lat, lng], { draggable: !readOnly, icon }).addTo(map);
-                    marker.on('dragend', () => { if (onChange) { const p = marker.getLatLng(); onChange(p.lat, p.lng); } });
-                    instRef.current = map; markerRef.current = marker;
+                    const icon = L.divIcon({ html: `<div style="width:24px;height:24px;background:#ef4444;border-radius:50%;border:4px solid #fff;box-shadow:0 4px 10px rgba(0,0,0,0.4);"></div>`, className: '', iconSize: [24,24], iconAnchor: [12,12] });
+                    const mk = L.marker([lat, lng], { draggable: !readOnly, icon }).addTo(map);
+                    mk.on('dragend', () => { if (onChange) { const p = mk.getLatLng(); onChange(p.lat, p.lng); } });
+                    instRef.current = map; markRef.current = mk;
                     setTimeout(() => map.invalidateSize(), 250);
                 } else {
                     instRef.current.setView([lat, lng], instRef.current.getZoom() || 16);
-                    markerRef.current.setLatLng([lat, lng]);
-                    if (markerRef.current.dragging) readOnly ? markerRef.current.dragging.disable() : markerRef.current.dragging.enable();
+                    markRef.current.setLatLng([lat, lng]);
+                    if (markRef.current.dragging) readOnly ? markRef.current.dragging.disable() : markRef.current.dragging.enable();
                 }
             }, [lat, lng, readOnly]);
 
@@ -564,29 +590,28 @@
                 if (!mapRef.current || !instRef.current) return;
                 instRef.current.invalidateSize();
                 if (typeof ResizeObserver !== 'undefined') {
-                    const obs = new ResizeObserver(() => instRef.current?.invalidateSize());
-                    obs.observe(mapRef.current); return () => obs.disconnect();
+                    const ob = new ResizeObserver(() => instRef.current?.invalidateSize());
+                    ob.observe(mapRef.current); return () => ob.disconnect();
                 }
             }, [h]);
 
             const startDrag = (e) => {
                 e.preventDefault(); e.stopPropagation();
-                const startY = e.type.includes('touch') ? e.touches[0].clientY : e.clientY;
-                const startH = mapRef.current?.offsetHeight || h;
-                setDragging(true);
-                const onMove = (ev) => setH(Math.min(750, Math.max(180, startH + ((ev.type.includes('touch') ? ev.touches[0].clientY : ev.clientY) - startY))));
-                const onUp = () => { setDragging(false); ['mousemove','mouseup','touchmove','touchend'].forEach((t,i) => window.removeEventListener(t, i%2===0?onMove:onUp)); };
-                window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
-                window.addEventListener('touchmove', onMove, { passive: false }); window.addEventListener('touchend', onUp);
+                const sy = e.touches ? e.touches[0].clientY : e.clientY, sh = mapRef.current?.offsetHeight || h;
+                setResizing(true);
+                const move = (ev) => setH(Math.min(720, Math.max(180, sh + ((ev.touches ? ev.touches[0].clientY : ev.clientY) - sy))));
+                const up = () => { setResizing(false); window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); window.removeEventListener('touchmove', move); window.removeEventListener('touchend', up); };
+                window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
+                window.addEventListener('touchmove', move, { passive: false }); window.addEventListener('touchend', up);
             };
 
             return (
                 <div className="w-full flex flex-col select-none">
-                    <div ref={mapRef} style={{ height: `${h}px` }} className="w-full z-0 overflow-hidden"></div>
-                    <div onMouseDown={startDrag} onTouchStart={startDrag} className={`w-full py-1.5 px-3 bg-slate-100 hover:bg-indigo-50 border-t border-slate-200 flex items-center justify-between cursor-ns-resize ${dragging ? 'bg-indigo-100 text-primary' : 'text-slate-500'}`}>
-                        <span className="text-[11px] font-bold">↕ 上下拖曳拉伸地圖 ({Math.round(h)}px)</span>
+                    <div ref={mapRef} style={{ height: `${h}px`, minHeight: '180px', maxHeight: '720px' }} className="w-full z-0 overflow-hidden" />
+                    <div onMouseDown={startDrag} onTouchStart={startDrag} className={`w-full py-1.5 px-3 bg-slate-100 hover:bg-indigo-50 border-t border-slate-200 flex items-center justify-between cursor-ns-resize ${resizing ? 'bg-indigo-100 text-primary' : 'text-slate-500'}`}>
+                        <span className="text-[11px] font-bold">↕ 上下拖曳調整地圖高度 ({Math.round(h)}px)</span>
                         <div className="flex gap-1" onMouseDown={e => e.stopPropagation()} onTouchStart={e => e.stopPropagation()}>
-                            {[['標準',240], ['加大',400], ['特大',580]].map(([lbl, val]) => (
+                            {[['標準',240],['加大',400],['特大',560]].map(([lbl, val]) => (
                                 <button key={lbl} type="button" onClick={() => setH(val)} className={`px-2 py-0.5 rounded text-[10px] font-bold ${Math.abs(h-val)<40 ? 'bg-primary text-white' : 'bg-white text-slate-600 border border-slate-200'}`}>{lbl}</button>
                             ))}
                         </div>
@@ -596,14 +621,14 @@
         };
 
         const CaseMap = ({ cases, onSelectCase }) => {
-            const mapRef = useRef(null), instRef = useRef(null), layerRef = useRef(null), searchRef = useRef(null);
-            const [q, setQ] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+            const mapRef = useRef(null), instRef = useRef(null), layerRef = useRef(null), pinRef = useRef(null);
+            const [q, setQ] = useState(''), [searching, setSearching] = useState(false), [err, setErr] = useState('');
 
-            const activeCases = useMemo(() => cases.filter(c => c.caseType !== 'SPECIAL').map(c => {
+            const pts = useMemo(() => cases.filter(c => c.caseType !== 'SPECIAL').map(c => {
                 if (c.location?.lat && c.location?.lng) return c;
                 const fb = DISTRICT_COORDS[c.location?.district]; if (!fb) return c;
-                let hash = 0; for (let i = 0; i < (c.id||'').length; i++) hash = c.id.charCodeAt(i) + ((hash << 5) - hash);
-                return { ...c, location: { ...c.location, lat: fb.lat + (Math.abs(Math.sin(hash))-0.5)*0.025, lng: fb.lng + (Math.abs(Math.cos(hash))-0.5)*0.025 } };
+                let h = 0; for (let i = 0; i < (c.id||'').length; i++) h = c.id.charCodeAt(i) + ((h << 5) - h);
+                return { ...c, location: { ...c.location, lat: fb.lat + (Math.abs(Math.sin(h))-0.5)*0.025, lng: fb.lng + (Math.abs(Math.cos(h))-0.5)*0.025 } };
             }).filter(c => c.location?.lat && c.location?.lng), [cases]);
 
             useEffect(() => {
@@ -613,78 +638,74 @@
                     L.tileLayer('https://mt1.google.com/vt/lyrs=m&hl=zh-TW&x={x}&y={y}&z={z}', { maxZoom: 20 }).addTo(map);
                     instRef.current = map;
                     layerRef.current = L.markerClusterGroup({
-                        maxClusterRadius: 40, spiderfyOnMaxZoom: true, disableClusteringAtZoom: 15,
-                        iconCreateFunction: cl => L.divIcon({ html: `<div class="custom-cluster-icon" style="width:44px;height:44px">${cl.getChildCount()}</div>`, className: '', iconSize: [44,44] })
+                        maxClusterRadius: 40, disableClusteringAtZoom: 15,
+                        iconCreateFunction: cl => L.divIcon({ html: `<div class="custom-cluster-icon" style="width:44px;height:44px;">${cl.getChildCount()}</div>`, className: '', iconSize: [44,44] })
                     }).addTo(map);
                 }
                 layerRef.current.clearLayers();
-                layerRef.current.addLayers(activeCases.map(c => {
-                    const isClosed = c.status === 'CLOSED' || c.status === 'MERGED';
-                    const color = isClosed ? '#94a3b8' : (CATEGORIES[c.category]?.map || '#6366f1');
-                    const m = L.marker([c.location.lat, c.location.lng], { icon: L.divIcon({ html: `<div style="width:24px;height:24px;background:${color};border-radius:50%;border:3px solid #fff;box-shadow:0 4px 8px rgba(0,0,0,.3)"></div>`, className: '', iconSize: [24,24], iconAnchor: [12,12] }) });
-                    m.bindTooltip(`<div style="min-width:190px"><div style="font-size:11px;font-weight:900;color:${color}">${isClosed?'[已結案] ':''}${CATEGORIES[c.category]?.label||'一般案件'}</div><div style="font-size:14px;font-weight:800;color:#1e293b;margin:4px 0">${c.location.address}</div><div style="font-size:12px;color:#64748b">${c.content||''}</div></div>`, { direction: 'top', offset: [0,-12], opacity: 1 });
-                    m.on('click', () => onSelectCase(c));
-                    return m;
+                layerRef.current.addLayers(pts.map(c => {
+                    const closed = c.status === 'CLOSED' || c.status === 'MERGED';
+                    const color = closed ? '#94a3b8' : (CATEGORIES[c.category]?.map || '#6366f1');
+                    const mk = L.marker([c.location.lat, c.location.lng], { icon: L.divIcon({ html: `<div style="width:22px;height:22px;background:${color};border-radius:50%;border:3px solid #fff;box-shadow:0 3px 8px rgba(0,0,0,0.3);"></div>`, className: '', iconSize: [22,22], iconAnchor: [11,11] }) });
+                    mk.bindTooltip(`<div style="min-width:190px;"><div style="font-size:11px;font-weight:900;color:${color};">${closed?'[已結案] ':''}${CATEGORIES[c.category]?.label||'案件'}</div><div style="font-size:14px;font-weight:800;color:#1e293b;">${c.location.address||''}</div><div style="font-size:12px;color:#64748b;max-width:220px;white-space:normal;">${c.content||''}</div></div>`, { direction: 'top', offset: [0,-12], opacity: 1 });
+                    mk.on('click', () => onSelectCase(c));
+                    return mk;
                 }));
-                setTimeout(() => instRef.current?.invalidateSize(), 250);
-            }, [activeCases, onSelectCase]);
+                setTimeout(() => instRef.current.invalidateSize(), 250);
+            }, [pts, onSelectCase]);
 
             const doSearch = async (e) => {
-                e.preventDefault(); if (!q.trim()) return; setBusy(true); setErr('');
-                try {
-                    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(q.includes('桃園') ? q : `桃園市${q}`)}&limit=1`, { headers: { 'Accept-Language': 'zh-TW' } });
-                    const d = await res.json();
-                    if (d?.length && instRef.current) {
-                        const lat = parseFloat(d[0].lat), lng = parseFloat(d[0].lon);
-                        instRef.current.flyTo([lat, lng], 17, { duration: 1.2 });
-                        if (searchRef.current) instRef.current.removeLayer(searchRef.current);
-                        searchRef.current = L.marker([lat, lng], { icon: L.divIcon({ html: `<div style="width:28px;height:28px;background:#10b981;border-radius:50%;border:3px solid #fff"></div>`, className: '', iconSize: [28,28], iconAnchor: [14,14] }) }).addTo(instRef.current).bindTooltip(`📍 ${q}`, { direction: 'top', offset: [0,-14] }).openTooltip();
-                    } else { setErr('找不到該地址，請加上行政區或完整路段。'); setTimeout(() => setErr(''), 3000); }
-                } catch { setErr('定位服務暫時無法使用'); } finally { setBusy(false); }
+                e.preventDefault(); if (!q.trim()) return;
+                setSearching(true); setErr('');
+                const res = await advancedGeocode('', q.includes('桃園') ? q : `桃園市${q}`);
+                if (res && instRef.current) {
+                    instRef.current.flyTo([res.lat, res.lng], 17, { duration: 1.2 });
+                    if (pinRef.current) instRef.current.removeLayer(pinRef.current);
+                    pinRef.current = L.marker([res.lat, res.lng], { icon: L.divIcon({ html: `<div style="width:26px;height:26px;background:#10b981;border-radius:50%;border:3px solid #fff;"></div>`, className: '', iconSize: [26,26], iconAnchor: [13,13] }) }).addTo(instRef.current).bindTooltip(`📍 ${q}`, { direction: 'top' }).openTooltip();
+                } else { setErr('找不到該地址，請加上行政區或完整路名'); setTimeout(() => setErr(''), 3000); }
+                setSearching(false);
             };
 
             return (
                 <div className="h-full flex flex-col animate-fade-in bg-white rounded-3xl shadow-soft p-4 md:p-6 border border-slate-100">
                     <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center mb-4 gap-3">
-                        <div><h3 className="text-xl font-black text-slate-800 flex items-center gap-2"><Icon name="map"/> 案件空間分布</h3><p className="text-xs text-slate-400 mt-0.5">含已結案歷史案件 (灰色標記)</p></div>
+                        <div><h3 className="text-xl font-black text-slate-800 flex items-center gap-2"><Icon name="map"/> 案件空間分布</h3><p className="text-xs text-slate-400 mt-1">含已結案歷史案件 (灰色標記)</p></div>
                         <div className="flex items-center gap-3 w-full xl:w-auto">
                             <form onSubmit={doSearch} className="relative flex-1 sm:w-72">
                                 <div className="absolute inset-y-0 left-3 flex items-center text-slate-400"><Icon name="search" size={16}/></div>
-                                <input type="text" placeholder="搜尋地址或路口..." className="w-full pl-9 pr-16 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" value={q} onChange={e => setQ(e.target.value)} />
-                                <button type="submit" disabled={busy} className="absolute inset-y-1.5 right-1.5 px-3 bg-indigo-50 text-primary border border-indigo-200 text-xs font-bold rounded-lg">{busy ? '...' : '定位'}</button>
+                                <input type="text" placeholder="搜尋地址或路口..." className="w-full pl-9 pr-16 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold" value={q} onChange={e => setQ(e.target.value)} />
+                                <button type="submit" disabled={searching} className="absolute inset-y-1 right-1 px-3 bg-indigo-50 text-primary rounded-lg text-xs font-bold">{searching ? '...' : '定位'}</button>
                                 {err && <div className="absolute top-full left-0 mt-1 bg-rose-50 text-rose-600 text-xs font-bold px-3 py-1.5 rounded-lg border border-rose-200 z-10">{err}</div>}
                             </form>
-                            <span className="text-xs bg-indigo-50 text-primary px-3.5 py-2.5 rounded-xl font-bold border border-indigo-100 hidden sm:block">地圖案件數：{activeCases.length}</span>
+                            <span className="hidden sm:block text-xs bg-indigo-50 text-primary px-3.5 py-2 rounded-xl font-bold border border-indigo-100">地圖案件數：{pts.length}</span>
                         </div>
                     </div>
-                    <div ref={mapRef} className="w-full flex-1 rounded-2xl overflow-hidden border border-slate-200 z-0"></div>
+                    <div ref={mapRef} className="w-full flex-1 rounded-2xl overflow-hidden border border-slate-200 z-0" />
                 </div>
             );
         };
 
         const CalendarView = ({ cases, onSelectCase }) => {
             const [cur, setCur] = useState(new Date()), [mode, setMode] = useState('WEEK');
-            const surveyCases = useMemo(() => cases.filter(c => c.status !== 'MERGED' && c.caseType !== 'SPECIAL' && ['SURVEY','A1','A2','SELF','OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate), [cases]);
-            const shift = (dir) => { const d = new Date(cur); mode === 'MONTH' ? d.setMonth(d.getMonth()+dir) : d.setDate(d.getDate()+(mode==='WEEK'?7:1)*dir); setCur(d); };
+            const items = useMemo(() => cases.filter(c => c.status !== 'MERGED' && c.caseType !== 'SPECIAL' && ['SURVEY','A1','A2','SELF','OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate), [cases]);
+            const shift = (dir) => { const d = new Date(cur); mode === 'MONTH' ? d.setMonth(d.getMonth() + dir) : d.setDate(d.getDate() + dir * (mode === 'WEEK' ? 7 : 1)); setCur(d); };
             const title = mode === 'MONTH' ? `${cur.getFullYear()}年 ${cur.getMonth()+1}月` : mode === 'DAY' ? `${cur.getFullYear()}年 ${cur.getMonth()+1}月 ${cur.getDate()}日` : (() => { const s = new Date(cur); s.setDate(cur.getDate()-cur.getDay()); const e = new Date(s); e.setDate(s.getDate()+6); return `${s.getMonth()+1}/${s.getDate()} - ${e.getMonth()+1}/${e.getDate()}`; })();
 
             const renderMonth = () => {
-                const y = cur.getFullYear(), m = cur.getMonth(), first = new Date(y, m, 1).getDay(), total = new Date(y, m+1, 0).getDate();
-                const days = [...Array(first).fill(null), ...Array.from({length: total}, (_, i) => new Date(y, m, i+1))];
+                const y = cur.getFullYear(), m = cur.getMonth(), first = new Date(y, m, 1).getDay(), total = new Date(y, m + 1, 0).getDate();
+                const cells = [...Array(first).fill(null), ...Array.from({ length: total }, (_, i) => new Date(y, m, i + 1))];
                 return (
                     <div className="flex-1 flex flex-col bg-white rounded-2xl border border-slate-200 overflow-hidden">
-                        <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50">{['日','一','二','三','四','五','六'].map(d => <div key={d} className="py-2 text-center text-xs font-bold text-slate-500">{d}</div>)}</div>
+                        <div className="grid grid-cols-7 border-b bg-slate-50">{['日','一','二','三','四','五','六'].map(d => <div key={d} className="py-2 text-center text-xs font-bold text-slate-500">{d}</div>)}</div>
                         <div className="flex-1 grid grid-cols-7 auto-rows-fr overflow-y-auto">
-                            {days.map((date, idx) => {
-                                if (!date) return <div key={idx} className="border-b border-r border-slate-100 bg-slate-50/50"/>;
-                                const ds = getLocalISODate(date), isT = ds === getLocalISODate();
+                            {cells.map((dt, i) => {
+                                if (!dt) return <div key={i} className="border-b border-r border-slate-100 bg-slate-50/40" />;
+                                const ds = getLocalISODate(dt), list = items.filter(c => c.extData.surveyDate.startsWith(ds)), isToday = ds === getLocalISODate();
                                 return (
-                                    <div key={idx} className={`border-b border-r border-slate-100 p-1.5 flex flex-col min-h-[90px] ${isT ? 'bg-indigo-50/20' : ''}`}>
-                                        <div className={`text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full mb-1 ${isT ? 'bg-primary text-white' : 'text-slate-600'}`}>{date.getDate()}</div>
+                                    <div key={i} className={`border-b border-r border-slate-100 p-1.5 flex flex-col min-h-[90px] ${isToday ? 'bg-indigo-50/30' : ''}`}>
+                                        <div className={`text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full mb-1 ${isToday ? 'bg-primary text-white' : 'text-slate-600'}`}>{dt.getDate()}</div>
                                         <div className="flex-1 overflow-y-auto space-y-1">
-                                            {surveyCases.filter(c => c.extData.surveyDate.startsWith(ds)).map(c => (
-                                                <div key={c.id} onClick={() => onSelectCase(c)} className="text-[11px] p-1 rounded truncate cursor-pointer border bg-indigo-50 text-indigo-700 border-indigo-100 font-bold">{(formatDateTime(c.extData.surveyDate).split(' ')[1]||'') + ' '}{c.location?.district} {c.location?.address}</div>
-                                            ))}
+                                            {list.map(c => <div key={c.id} onClick={() => onSelectCase(c)} className="text-[11px] p-1 rounded truncate cursor-pointer bg-indigo-50 text-indigo-700 border border-indigo-100 font-bold">{formatDateTime(c.extData.surveyDate).split(' ')[1]||''} {c.location?.address}</div>)}
                                         </div>
                                     </div>
                                 );
@@ -695,36 +716,27 @@
             };
 
             const renderTimeline = () => {
-                const days = mode === 'DAY' ? [new Date(cur)] : Array.from({length: 7}, (_, i) => { const d = new Date(cur); d.setDate(cur.getDate() - cur.getDay() + i); return d; });
-                const HOURS = Array.from({length: 12}, (_, i) => i + 8), PPH = 110;
+                const days = mode === 'DAY' ? [new Date(cur)] : Array.from({ length: 7 }, (_, i) => { const d = new Date(cur); d.setDate(cur.getDate() - cur.getDay() + i); return d; });
+                const hours = Array.from({ length: 12 }, (_, i) => i + 8), PPH = 100;
                 return (
                     <div className="flex-1 flex flex-col bg-slate-50 rounded-2xl border border-slate-200 overflow-hidden">
                         <div className="flex bg-white border-b border-slate-200 sticky top-0 z-20">
-                            <div className="w-14 shrink-0 border-r border-slate-200 flex items-center justify-center bg-slate-50"><Icon name="clock" size={16}/></div>
-                            {days.map((d, i) => {
-                                const isT = getLocalISODate(d) === getLocalISODate();
-                                return <div key={i} className={`flex-1 text-center py-2.5 border-r border-slate-100 ${isT ? 'bg-indigo-50/50' : ''}`}><div className="text-xs font-bold text-slate-400">{['日','一','二','三','四','五','六'][d.getDay()]}</div><div className={`text-base font-black ${isT ? 'text-primary' : 'text-slate-700'}`}>{d.getDate()}</div></div>;
-                            })}
+                            <div className="w-14 shrink-0 border-r flex items-center justify-center bg-slate-50"><Icon name="clock" size={16}/></div>
+                            {days.map((d, i) => { const isT = getLocalISODate(d) === getLocalISODate(); return <div key={i} className={`flex-1 text-center py-2.5 border-r border-slate-100 ${isT ? 'bg-indigo-50/50' : ''}`}><div className="text-xs font-bold text-slate-400">{['日','一','二','三','四','五','六'][d.getDay()]}</div><div className={`text-base font-black ${isT ? 'text-primary' : 'text-slate-700'}`}>{d.getDate()}</div></div>; })}
                         </div>
                         <div className="flex-1 overflow-y-auto bg-white">
-                            <div className="flex relative" style={{ height: `${HOURS.length * PPH}px` }}>
-                                <div className="w-14 shrink-0 border-r border-slate-200 bg-slate-50">{HOURS.map(h => <div key={h} className="text-[11px] font-bold text-slate-400 text-center" style={{ height: `${PPH}px` }}>{String(h).padStart(2,'0')}:00</div>)}</div>
+                            <div className="flex relative" style={{ height: `${hours.length * PPH}px` }}>
+                                <div className="w-14 shrink-0 border-r bg-slate-50">{hours.map(h => <div key={h} style={{ height: `${PPH}px` }} className="text-[11px] font-bold text-slate-400 text-center pt-1">{String(h).padStart(2,'0')}:00</div>)}</div>
                                 {days.map((d, ci) => {
                                     const ds = getLocalISODate(d), grouped = {};
-                                    surveyCases.filter(c => c.extData.surveyDate.startsWith(ds) && (c.extData.surveyDate.includes('T') || c.extData.surveyDate.includes(' '))).forEach(c => { (grouped[c.extData.surveyDate] = grouped[c.extData.surveyDate] || []).push(c); });
+                                    items.filter(c => c.extData.surveyDate.startsWith(ds) && (c.extData.surveyDate.includes('T') || c.extData.surveyDate.includes(' '))).forEach(c => { (grouped[c.extData.surveyDate] ||= []).push(c); });
                                     return (
                                         <div key={ci} className="flex-1 border-r border-slate-100 relative">
-                                            {HOURS.map(h => <div key={h} className="absolute w-full border-t border-slate-100" style={{ top: `${(h-8)*PPH}px` }}/>)}
-                                            {Object.entries(grouped).map(([ts, list]) => list.map((c, idx) => {
+                                            {hours.map(h => <div key={h} className="absolute w-full border-t border-slate-100" style={{ top: `${(h-8)*PPH}px` }} />)}
+                                            {Object.entries(grouped).map(([ts, arr]) => arr.map((c, idx) => {
                                                 const [hh, mm] = (ts.includes('T') ? ts.split('T')[1] : ts.split(' ')[1]).split(':').map(Number);
-                                                const style = { top: `${(hh-8)*PPH + (mm/60)*PPH}px`, height: `${PPH-10}px`, width: `calc(${100/list.length}% - 4px)`, left: `calc(${100/list.length*idx}%)` };
-                                                return (
-                                                    <div key={c.id} onClick={() => onSelectCase(c)} style={style} className={`absolute m-[2px] p-2 rounded-lg cursor-pointer shadow-sm border overflow-hidden ${c.status==='CLOSED' ? 'bg-slate-100 border-slate-300' : 'bg-white border-indigo-300'}`}>
-                                                        <div className="text-[11px] font-bold text-primary">{String(hh).padStart(2,'0')}:{String(mm).padStart(2,'0')}</div>
-                                                        <div className="font-black text-xs text-slate-800 line-clamp-2">{c.location?.address}</div>
-                                                        <div className="text-[11px] text-slate-500 truncate">{c.extData?.assignee || '未指派'}</div>
-                                                    </div>
-                                                );
+                                                const top = ((hh - 8) + mm / 60) * PPH;
+                                                return <div key={c.id} onClick={() => onSelectCase(c)} style={{ position: 'absolute', top: `${top}px`, height: `${PPH-8}px`, width: `calc(${100/arr.length}% - 4px)`, left: `calc(${100/arr.length*idx}%)` }} className={`m-0.5 p-1.5 rounded-lg cursor-pointer shadow-sm border text-xs overflow-hidden ${c.status==='CLOSED' ? 'bg-slate-100 border-slate-300' : 'bg-white border-indigo-300'}`}><div className="font-bold text-primary">{String(hh).padStart(2,'0')}:{String(mm).padStart(2,'0')}</div><div className="font-black text-slate-800 line-clamp-2">{c.location?.address}</div></div>;
                                             }))}
                                         </div>
                                     );
@@ -755,74 +767,120 @@
         };
 
         // ============================================================================
-        // 6. 案件清單元件 (強化詳細搜尋 + 跨頁保留搜尋條件)
+        // 6. 案件清單元件 (強化詳細搜尋 + 跨頁保留搜尋條件 + 分頁與效能優化)
         // ============================================================================
-        const CaseList = ({ cases, onSelectCase, activeTab, onTabChange, config, isSpecialMode, searchState, onSearchChange, onClearSearch, showAdvSearch, onToggleAdvSearch, subTab, onSubTabChange }) => {
-            const modeCases = useMemo(() => cases.filter(c => isSpecialMode ? c.caseType === 'SPECIAL' : c.caseType !== 'SPECIAL'), [cases, isSpecialMode]);
-            const processingCases = useMemo(() => modeCases.filter(c => c.status !== 'CLOSED' && c.status !== 'MERGED'), [modeCases]);
-            const counts = {
-                PROCESSING: processingCases.length,
-                CLOSED: modeCases.filter(c => c.status === 'CLOSED' || c.status === 'MERGED').length,
-                CALENDAR: modeCases.filter(c => c.status !== 'MERGED' && ['SURVEY','A1','A2','SELF','OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate).length
-            };
-            const subCounts = { ALL: processingCases.length, WARNING: processingCases.filter(c => getDeadlineStatus(c)==='WARNING').length, OVERDUE: processingCases.filter(c => getDeadlineStatus(c)==='OVERDUE').length };
+        const CaseList = ({ cases, onSelectCase, activeTab, onTabChange, config, isSpecialMode, searchState, onSearchChange, onClearSearch, showAdvSearch, onToggleAdvSearch, subTab, onSubTabChange, page, onPageChange, pageSize, onPageSizeChange }) => {
+            const isMobile = useIsMobile();
+            const debouncedSearch = useDebouncedValue(searchState, 180);
 
-            // 計算目前已啟用的詳細搜尋條件數量
+            // 預先建立索引與快取逾期狀態（僅在 cases 變動時計算一次，避免每次打字或重繪重複運算）
+            const preparedCases = useMemo(() => {
+                const today = new Date(); today.setHours(0,0,0,0);
+                const todayTime = today.getTime();
+                return cases
+                    .filter(c => isSpecialMode ? c.caseType === 'SPECIAL' : c.caseType !== 'SPECIAL')
+                    .map(c => {
+                        const dlInfo = getDeadlineInfo(c, todayTime);
+                        const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : [{ category: c.category, content: c.content, petitionerName: c.petitioner?.name, extData: c.extData || {} }];
+                        const exts = [c.extData || {}, ...stList.map(s => s.extData || {})];
+                        const joinLow = (arr) => arr.filter(Boolean).join('\n').toLowerCase();
+                        return {
+                            c,
+                            dlInfo,
+                            exts,
+                            stCats: new Set([c.category, ...stList.map(s => s.category).filter(Boolean)]),
+                            idxAll: joinLow([
+                                c.caseNumber, c.location?.district, c.location?.address, c.petitioner?.name, c.content,
+                                ...stList.flatMap(s => [s.content, s.petitionerName, s.name]),
+                                ...exts.flatMap(e => [e.hostUnit, e.forwardUnit, e.assignee, e.note, e.surveyDocNo, e.replyDocNo, e.recordDocNo, e.surveyResolution, e.replyContent, e.handlingStatus, e.customCategory])
+                            ]),
+                            idxAddr: (c.location?.address || '').toLowerCase(),
+                            idxPet: joinLow([c.petitioner?.name, ...stList.map(s => s.petitionerName)]),
+                            idxUnit: joinLow(exts.flatMap(e => [e.hostUnit, e.forwardUnit])),
+                            idxAsg: joinLow(exts.map(e => e.assignee)),
+                            idxDoc: joinLow([c.caseNumber, ...exts.flatMap(e => [e.surveyDocNo, e.replyDocNo, e.recordDocNo])]),
+                            idxCnt: joinLow([c.content, ...stList.map(s => s.content), ...exts.flatMap(e => [e.surveyResolution, e.replyContent, e.handlingStatus, e.note])])
+                        };
+                    });
+            }, [cases, isSpecialMode]);
+
+            const { counts, subCounts } = useMemo(() => {
+                let proc = 0, closed = 0, cal = 0, warn = 0, over = 0;
+                for (const item of preparedCases) {
+                    const { c, dlInfo } = item;
+                    if (c.status === 'CLOSED' || c.status === 'MERGED') closed++;
+                    else {
+                        proc++;
+                        if (dlInfo.status === 'WARNING') warn++;
+                        else if (dlInfo.status === 'OVERDUE') over++;
+                    }
+                    if (c.status !== 'MERGED' && ['SURVEY','A1','A2','SELF','OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate) cal++;
+                }
+                return { counts: { PROCESSING: proc, CLOSED: closed, CALENDAR: cal }, subCounts: { ALL: proc, WARNING: warn, OVERDUE: over } };
+            }, [preparedCases]);
+
             const advActiveCount = useMemo(() => {
                 const keys = ['category','district','address','petitioner','unit','assignee','docNo','content','dateFrom','dateTo'];
                 return keys.filter(k => searchState[k] && String(searchState[k]).trim() !== '').length;
             }, [searchState]);
             const hasAnySearch = advActiveCount > 0 || (searchState.keyword && searchState.keyword.trim() !== '');
 
-            // 綜合搜尋篩選（涵蓋主案件與各階段 stages 內的所有欄位）
-            const filteredCases = useMemo(() => {
-                let list = modeCases.filter(c => activeTab === 'PROCESSING' ? (c.status !== 'CLOSED' && c.status !== 'MERGED') : activeTab === 'CLOSED' ? (c.status === 'CLOSED' || c.status === 'MERGED') : true);
-                if (activeTab === 'PROCESSING' && subTab !== 'ALL') list = list.filter(c => getDeadlineStatus(c) === subTab);
+            // 使用防抖後的搜尋條件 + 預建索引進行極速篩選
+            const filteredItems = useMemo(() => {
+                const kw = (debouncedSearch.keyword || '').trim().toLowerCase();
+                const cat = debouncedSearch.category || '';
+                const dist = debouncedSearch.district || '';
+                const addr = (debouncedSearch.address || '').trim().toLowerCase();
+                const pet = (debouncedSearch.petitioner || '').trim().toLowerCase();
+                const unit = (debouncedSearch.unit || '').trim().toLowerCase();
+                const asg = (debouncedSearch.assignee || '').trim().toLowerCase();
+                const doc = (debouncedSearch.docNo || '').trim().toLowerCase();
+                const cnt = (debouncedSearch.content || '').trim().toLowerCase();
+                const { dateField, dateFrom, dateTo } = debouncedSearch;
 
-                const kw = (searchState.keyword || '').trim().toLowerCase();
-                const cat = searchState.category || '';
-                const dist = searchState.district || '';
-                const addr = (searchState.address || '').trim().toLowerCase();
-                const pet = (searchState.petitioner || '').trim().toLowerCase();
-                const unit = (searchState.unit || '').trim().toLowerCase();
-                const asg = (searchState.assignee || '').trim().toLowerCase();
-                const doc = (searchState.docNo || '').trim().toLowerCase();
-                const cnt = (searchState.content || '').trim().toLowerCase();
-                const { dateField, dateFrom, dateTo } = searchState;
+                return preparedCases.filter(item => {
+                    const { c, dlInfo } = item;
+                    if (activeTab === 'PROCESSING' && (c.status === 'CLOSED' || c.status === 'MERGED')) return false;
+                    if (activeTab === 'CLOSED' && c.status !== 'CLOSED' && c.status !== 'MERGED') return false;
+                    if (activeTab === 'PROCESSING' && subTab !== 'ALL' && dlInfo.status !== subTab) return false;
 
-                return list.filter(c => {
-                    const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : [{ category: c.category, content: c.content, petitionerName: c.petitioner?.name, extData: c.extData || {} }];
-                    const exts = [c.extData || {}, ...stList.map(s => s.extData || {})];
-                    const matchAny = (arr, q) => arr.some(v => v && String(v).toLowerCase().includes(q));
-
-                    if (kw) {
-                        const hay = [
-                            c.caseNumber, c.location?.district, c.location?.address, c.petitioner?.name, c.content,
-                            ...stList.flatMap(s => [s.content, s.petitionerName, s.name]),
-                            ...exts.flatMap(e => [e.hostUnit, e.forwardUnit, e.assignee, e.note, e.surveyDocNo, e.replyDocNo, e.recordDocNo, e.surveyResolution, e.replyContent, e.handlingStatus, e.customCategory])
-                        ];
-                        if (!matchAny(hay, kw)) return false;
-                    }
-                    if (cat && c.category !== cat && !stList.some(s => s.category === cat)) return false;
+                    if (kw && !item.idxAll.includes(kw)) return false;
+                    if (cat && !item.stCats.has(cat)) return false;
                     if (dist && c.location?.district !== dist) return false;
-                    if (addr && !(c.location?.address || '').toLowerCase().includes(addr)) return false;
-                    if (pet && !matchAny([c.petitioner?.name, ...stList.map(s => s.petitionerName)], pet)) return false;
-                    if (unit && !matchAny(exts.flatMap(e => [e.hostUnit, e.forwardUnit]), unit)) return false;
-                    if (asg && !matchAny(exts.map(e => e.assignee), asg)) return false;
-                    if (doc && !matchAny([c.caseNumber, ...exts.flatMap(e => [e.surveyDocNo, e.replyDocNo, e.recordDocNo])], doc)) return false;
-                    if (cnt && !matchAny([c.content, ...stList.map(s => s.content), ...exts.flatMap(e => [e.surveyResolution, e.replyContent, e.handlingStatus, e.note])], cnt)) return false;
+                    if (addr && !item.idxAddr.includes(addr)) return false;
+                    if (pet && !item.idxPet.includes(pet)) return false;
+                    if (unit && !item.idxUnit.includes(unit)) return false;
+                    if (asg && !item.idxAsg.includes(asg)) return false;
+                    if (doc && !item.idxDoc.includes(doc)) return false;
+                    if (cnt && !item.idxCnt.includes(cnt)) return false;
                     if (dateFrom || dateTo) {
-                        const dates = exts.map(e => {
+                        const ok = item.exts.some(e => {
                             const raw = dateField === 'surveyDate' ? (e.surveyDate || e.replyDate || e.assignDate) : e[dateField];
-                            return raw ? String(raw).substring(0, 10) : '';
-                        }).filter(Boolean);
-                        if (!dates.length) return false;
-                        const ok = dates.some(d => (!dateFrom || d >= dateFrom) && (!dateTo || d <= dateTo));
+                            const d = raw ? String(raw).substring(0, 10) : '';
+                            return d && (!dateFrom || d >= dateFrom) && (!dateTo || d <= dateTo);
+                        });
                         if (!ok) return false;
                     }
                     return true;
                 });
-            }, [modeCases, activeTab, subTab, searchState]);
+            }, [preparedCases, activeTab, subTab, debouncedSearch]);
+
+            // 分頁計算（僅渲染目前頁面的 30/50/100 筆資料，大幅降低 DOM 節點數量）
+            const totalItems = filteredItems.length;
+            const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(totalItems / pageSize));
+            const safePage = Math.min(page, totalPages);
+            const pagedItems = useMemo(() => {
+                if (pageSize === 0) return filteredItems;
+                const start = (safePage - 1) * pageSize;
+                return filteredItems.slice(start, start + pageSize);
+            }, [filteredItems, safePage, pageSize]);
+
+            const listScrollRef = useRef(null);
+            const goPage = (p) => {
+                const target = Math.min(totalPages, Math.max(1, p));
+                onPageChange(target);
+                if (listScrollRef.current) listScrollRef.current.scrollTop = 0;
+            };
 
             const activeColor = isSpecialMode ? 'bg-red-500 text-white shadow-md' : 'bg-primary text-white shadow-md';
             const catKeys = isSpecialMode ? SPECIAL_CAT_KEYS : NORMAL_CAT_KEYS;
@@ -833,7 +891,7 @@
                     <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                         <div className="flex flex-wrap p-1.5 bg-white shadow-soft rounded-2xl w-fit">
                             {config.tabs.map(t => (
-                                <button key={t.id} onClick={() => onTabChange(t.id)} className={`flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === t.id ? activeColor : 'text-slate-500 hover:bg-slate-50'}`}>
+                                <button key={t.id} onClick={() => { onTabChange(t.id); onPageChange(1); }} className={`flex items-center gap-2 px-5 py-2 rounded-xl text-sm font-bold transition-all ${activeTab === t.id ? activeColor : 'text-slate-500 hover:bg-slate-50'}`}>
                                     <Icon name={t.icon} size={17}/> {t.label}
                                     <span className={`px-2 py-0.5 rounded-full text-xs font-black ${activeTab === t.id ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'}`}>{counts[t.id] || 0}</span>
                                 </button>
@@ -842,7 +900,7 @@
                         {activeTab === 'PROCESSING' && (
                             <div className="flex flex-wrap gap-2">
                                 {[['ALL',`全部 (${subCounts.ALL})`,'bg-slate-800 text-white','bg-white text-slate-500 border-slate-200'], ['WARNING',`即將逾期 (${subCounts.WARNING})`,'bg-amber-500 text-white','bg-amber-50 text-amber-600 border-amber-200'], ['OVERDUE',`已逾期 (${subCounts.OVERDUE})`,'bg-rose-500 text-white','bg-rose-50 text-rose-600 border-rose-200']].map(([id,lbl,act,inact]) => (
-                                    <button key={id} onClick={() => onSubTabChange(id)} className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition-colors ${subTab === id ? act : inact}`}>{lbl}</button>
+                                    <button key={id} onClick={() => { onSubTabChange(id); onPageChange(1); }} className={`px-3.5 py-1.5 rounded-full text-xs font-bold border transition-colors ${subTab === id ? act : inact}`}>{lbl}</button>
                                 ))}
                             </div>
                         )}
@@ -877,7 +935,7 @@
                                     <div className="bg-white p-5 rounded-3xl shadow-soft border border-indigo-100 animate-fade-in space-y-4">
                                         <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-2.5">
                                             <span className="text-xs font-black text-primary flex items-center gap-1.5"><Icon name="filter" size={14}/> 詳細欄位條件搜尋（點擊案件檢視後返回仍會保留結果，點擊「清空條件」才恢復全部）</span>
-                                            <span className="text-xs font-bold text-slate-500">符合結果：<strong className="text-primary">{filteredCases.length}</strong> 筆</span>
+                                            <span className="text-xs font-bold text-slate-500">符合結果：<strong className="text-primary">{totalItems}</strong> 筆</span>
                                         </div>
                                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                                             <Field label="案件類別" labelClass="font-bold text-slate-500">
@@ -915,73 +973,102 @@
                                     </div>
                                 )}
 
-                                {/* 搜尋篩選中提示條（即使收合詳細面板也清楚顯示） */}
                                 {hasAnySearch && !showAdvSearch && (
                                     <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-indigo-50 border border-indigo-100 rounded-2xl text-xs font-bold text-primary">
-                                        <span>🔎 搜尋條件保留中：目前顯示 {filteredCases.length} 筆符合案件（點擊案件後返回仍維持此篩選結果）</span>
+                                        <span>🔎 搜尋條件保留中：目前顯示 {totalItems} 筆符合案件（點擊案件後返回仍維持此篩選結果）</span>
                                         <button type="button" onClick={onClearSearch} className="underline text-rose-600">清空搜尋並恢復全部</button>
                                     </div>
                                 )}
                             </div>
 
-                            {/* 桌面版表格 */}
-                            <div className="hidden md:block flex-1 overflow-y-auto bg-white rounded-3xl shadow-soft">
-                                <table className="w-full text-sm text-left">
-                                    <thead className="text-xs text-slate-400 uppercase sticky top-0 bg-white/95 backdrop-blur-md z-10 border-b border-slate-100">
-                                        <tr>
-                                            <th className="px-4 py-4 font-bold">狀態 / 類別</th>
-                                            <th className="px-4 py-4 font-bold">預警</th>
-                                            <th className="px-4 py-4 font-bold">{isSpecialMode ? '收件日期' : '收文/會勘時間'}</th>
-                                            <th className="px-4 py-4 font-bold">{isSpecialMode ? '承辦人' : '地點資訊'}</th>
-                                            <th className="px-4 py-4 font-bold">{isSpecialMode ? '交辦時間' : '陳情人/主政單位'}</th>
-                                            {!isSpecialMode && <th className="px-4 py-4 font-bold">承辦人</th>}
-                                            <th className="px-4 py-4 font-bold w-1/4">{isSpecialMode ? '交辦內容' : '陳情內容'}</th>
-                                            <th className="px-4 py-4 font-bold">派工日期</th>
-                                            <th className="px-4 py-4 font-bold">結案日期<br/><span className="text-[10px] font-normal">(期限)</span></th>
-                                            <th className="px-4 py-4 font-bold text-center">操作</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100">
-                                        {filteredCases.map(c => (
-                                            <tr key={c.id} className={`${getRowStatusClass(c)} transition-colors`}>
-                                                <td className="px-4 py-3.5"><div className="flex flex-col gap-1.5 items-start"><StatusBadge status={c.status} /><CategoryBadge category={c.category} customName={c.extData?.customCategory} />{c.mergedInto && <span className="text-[10px] bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full flex items-center gap-1"><Icon name="link" size={10}/> 已併案</span>}</div></td>
-                                                <td className="px-4 py-3.5 whitespace-nowrap"><WarningBadge caseData={c} /></td>
-                                                <td className="px-4 py-3.5 whitespace-nowrap text-slate-600 font-medium">{isSpecialMode ? (c.extData?.receiveDate || '-') : formatDateTime((['REPLY','FORWARD'].includes(c.category) ? '' : c.extData?.surveyDate) || c.extData?.replyDate || c.extData?.receiveDate)}</td>
-                                                {isSpecialMode ? (
-                                                    <><td className="px-4 py-3.5 font-bold text-slate-700">{c.extData?.assignee || '未指派'}</td><td className="px-4 py-3.5 text-slate-500">{c.extData?.assignDate || '-'}</td></>
-                                                ) : (
-                                                    <>
-                                                        <td className="px-4 py-3.5"><div className="font-bold text-slate-700">{c.location?.district || '-'}</div><div className="text-slate-500 text-xs mt-0.5 truncate max-w-[160px]" title={c.location?.address}>{c.location?.address || '-'}</div></td>
-                                                        <td className="px-4 py-3.5 text-slate-600 whitespace-nowrap">
-                                                            {c.category === 'SELF' ? <span className="text-slate-400 italic">無</span> : c.category === 'A1' ? <span className="text-rose-700 font-bold">主政：{c.extData?.hostUnit || '-'}</span> : ['OTHER_UNIT','A2'].includes(c.category) ? <div className="flex flex-col"><span>陳情人：{c.petitioner?.name || '-'}</span>{c.extData?.hostUnit && <span className="text-xs text-blue-600 font-bold">主政：{c.extData.hostUnit}</span>}</div> : (c.petitioner?.name || '-')}
-                                                        </td>
-                                                        <td className="px-4 py-3.5 font-bold text-slate-700 whitespace-nowrap">{c.extData?.assignee || '未指派'}</td>
-                                                    </>
-                                                )}
-                                                <td className="px-4 py-3.5"><div className="text-slate-600 line-clamp-2">{c.category === 'A1' ? (c.extData?.surveyResolution || c.extData?.note || <span className="text-slate-400 italic">A1事故會勘</span>) : (c.content || '-')}</div></td>
-                                                <td className="px-4 py-3.5 whitespace-nowrap text-slate-600">{c.extData?.dispatchDate || '-'}</td>
-                                                <td className="px-4 py-3.5 whitespace-nowrap"><div className="text-slate-800 font-bold">{c.extData?.completionDate || '-'}</div>{c.status !== 'CLOSED' && c.status !== 'MERGED' && <div className={`text-xs ${getDeadlineColor(c)}`}>({c.extData?.completionDeadline || '無期限'})</div>}</td>
-                                                <td className="px-4 py-3.5 text-center"><button onClick={() => onSelectCase(c)} className={`font-bold px-3.5 py-2 rounded-xl border text-xs whitespace-nowrap ${isSpecialMode ? 'text-red-700 border-red-200 hover:bg-red-50' : 'text-indigo-700 border-indigo-200 hover:bg-indigo-50'}`}>查看詳情</button></td>
+                            {/* 依螢幕寬度只渲染桌面表格或手機卡片，避免 DOM 數量翻倍 */}
+                            {!isMobile ? (
+                                <div ref={listScrollRef} className="flex-1 overflow-y-auto bg-white rounded-3xl shadow-soft">
+                                    <table className="w-full text-sm text-left">
+                                        <thead className="text-xs text-slate-400 uppercase sticky top-0 bg-white/95 backdrop-blur-md z-10 border-b border-slate-100">
+                                            <tr>
+                                                <th className="px-4 py-4 font-bold">狀態 / 類別</th>
+                                                <th className="px-4 py-4 font-bold">預警</th>
+                                                <th className="px-4 py-4 font-bold">{isSpecialMode ? '收件日期' : '收文/會勘時間'}</th>
+                                                <th className="px-4 py-4 font-bold">{isSpecialMode ? '承辦人' : '地點資訊'}</th>
+                                                <th className="px-4 py-4 font-bold">{isSpecialMode ? '交辦時間' : '陳情人/主政單位'}</th>
+                                                {!isSpecialMode && <th className="px-4 py-4 font-bold">承辦人</th>}
+                                                <th className="px-4 py-4 font-bold w-1/4">{isSpecialMode ? '交辦內容' : '陳情內容'}</th>
+                                                <th className="px-4 py-4 font-bold">派工日期</th>
+                                                <th className="px-4 py-4 font-bold">結案日期<br/><span className="text-[10px] font-normal">(期限)</span></th>
+                                                <th className="px-4 py-4 font-bold text-center">操作</th>
                                             </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                                {!filteredCases.length && <div className="flex flex-col items-center justify-center py-20 text-slate-400"><Icon name="archive" size={28}/><p className="mt-3 font-medium">目前沒有符合條件的案件</p></div>}
-                            </div>
-
-                            {/* 手機版卡片 */}
-                            <div className="md:hidden flex-1 overflow-y-auto space-y-3 pb-20">
-                                {filteredCases.map(c => (
-                                    <div key={c.id} onClick={() => onSelectCase(c)} className={`${getRowStatusClass(c)} bg-white p-4 rounded-3xl shadow-soft cursor-pointer border-l-4 ${isSpecialMode ? 'border-red-400' : 'border-indigo-400'}`}>
-                                        <div className="flex justify-between items-start mb-3">
-                                            <div className="flex flex-wrap gap-1.5"><StatusBadge status={c.status} /><CategoryBadge category={c.category} customName={c.extData?.customCategory} /></div>
-                                            <WarningBadge caseData={c} />
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {pagedItems.map(({ c, dlInfo }) => (
+                                                <tr key={c.id} className={`${getRowStatusClass(c, dlInfo.status)} transition-colors`}>
+                                                    <td className="px-4 py-3.5"><div className="flex flex-col gap-1.5 items-start"><StatusBadge status={c.status} /><CategoryBadge category={c.category} customName={c.extData?.customCategory} />{c.mergedInto && <span className="text-[10px] bg-slate-200 text-slate-600 px-2 py-0.5 rounded-full flex items-center gap-1"><Icon name="link" size={10}/> 已併案</span>}</div></td>
+                                                    <td className="px-4 py-3.5 whitespace-nowrap"><WarningBadge caseData={c} dlInfo={dlInfo} /></td>
+                                                    <td className="px-4 py-3.5 whitespace-nowrap text-slate-600 font-medium">{isSpecialMode ? (c.extData?.receiveDate || '-') : formatDateTime((['REPLY','FORWARD'].includes(c.category) ? '' : c.extData?.surveyDate) || c.extData?.replyDate || c.extData?.receiveDate)}</td>
+                                                    {isSpecialMode ? (
+                                                        <><td className="px-4 py-3.5 font-bold text-slate-700">{c.extData?.assignee || '未指派'}</td><td className="px-4 py-3.5 text-slate-500">{c.extData?.assignDate || '-'}</td></>
+                                                    ) : (
+                                                        <>
+                                                            <td className="px-4 py-3.5"><div className="font-bold text-slate-700">{c.location?.district || '-'}</div><div className="text-slate-500 text-xs mt-0.5 truncate max-w-[160px]" title={c.location?.address}>{c.location?.address || '-'}</div></td>
+                                                            <td className="px-4 py-3.5 text-slate-600 whitespace-nowrap">
+                                                                {c.category === 'SELF' ? <span className="text-slate-400 italic">無</span> : c.category === 'A1' ? <span className="text-rose-700 font-bold">主政：{c.extData?.hostUnit || '-'}</span> : ['OTHER_UNIT','A2'].includes(c.category) ? <div className="flex flex-col"><span>陳情人：{c.petitioner?.name || '-'}</span>{c.extData?.hostUnit && <span className="text-xs text-blue-600 font-bold">主政：{c.extData.hostUnit}</span>}</div> : (c.petitioner?.name || '-')}
+                                                            </td>
+                                                            <td className="px-4 py-3.5 font-bold text-slate-700 whitespace-nowrap">{c.extData?.assignee || '未指派'}</td>
+                                                        </>
+                                                    )}
+                                                    <td className="px-4 py-3.5"><div className="text-slate-600 line-clamp-2">{c.category === 'A1' ? (c.extData?.surveyResolution || c.extData?.note || <span className="text-slate-400 italic">A1事故會勘</span>) : (c.content || '-')}</div></td>
+                                                    <td className="px-4 py-3.5 whitespace-nowrap text-slate-600">{c.extData?.dispatchDate || '-'}</td>
+                                                    <td className="px-4 py-3.5 whitespace-nowrap"><div className="text-slate-800 font-bold">{c.extData?.completionDate || '-'}</div>{c.status !== 'CLOSED' && c.status !== 'MERGED' && <div className={`text-xs ${getDeadlineColor(c, dlInfo.status)}`}>({c.extData?.completionDeadline || '無期限'})</div>}</td>
+                                                    <td className="px-4 py-3.5 text-center"><button onClick={() => onSelectCase(c)} className={`font-bold px-3.5 py-2 rounded-xl border text-xs whitespace-nowrap ${isSpecialMode ? 'text-red-700 border-red-200 hover:bg-red-50' : 'text-indigo-700 border-indigo-200 hover:bg-indigo-50'}`}>查看詳情</button></td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                    {!totalItems && <div className="flex flex-col items-center justify-center py-20 text-slate-400"><Icon name="archive" size={28}/><p className="mt-3 font-medium">目前沒有符合條件的案件</p></div>}
+                                </div>
+                            ) : (
+                                <div ref={listScrollRef} className="flex-1 overflow-y-auto space-y-3 pb-4">
+                                    {pagedItems.map(({ c, dlInfo }) => (
+                                        <div key={c.id} onClick={() => onSelectCase(c)} className={`${getRowStatusClass(c, dlInfo.status)} bg-white p-4 rounded-3xl shadow-soft cursor-pointer border-l-4 ${isSpecialMode ? 'border-red-400' : 'border-indigo-400'}`}>
+                                            <div className="flex justify-between items-start mb-3">
+                                                <div className="flex flex-wrap gap-1.5"><StatusBadge status={c.status} /><CategoryBadge category={c.category} customName={c.extData?.customCategory} /></div>
+                                                <WarningBadge caseData={c} dlInfo={dlInfo} />
+                                            </div>
+                                            <div className="font-bold text-slate-800 mb-1">{isSpecialMode ? `承辦人：${c.extData?.assignee || '未指派'}` : `${c.location?.district || ''} ${c.location?.address || ''}`}</div>
+                                            {c.category !== 'A1' && <div className="text-xs text-slate-600 line-clamp-2 bg-slate-50 p-2.5 rounded-xl mt-2">{c.content}</div>}
                                         </div>
-                                        <div className="font-bold text-slate-800 mb-1">{isSpecialMode ? `承辦人：${c.extData?.assignee || '未指派'}` : `${c.location?.district || ''} ${c.location?.address || ''}`}</div>
-                                        {c.category !== 'A1' && <div className="text-xs text-slate-600 line-clamp-2 bg-slate-50 p-2.5 rounded-xl mt-2">{c.content}</div>}
+                                    ))}
+                                    {!totalItems && <div className="flex flex-col items-center justify-center py-16 text-slate-400"><Icon name="archive" size={28}/><p className="mt-3 font-medium">目前沒有符合條件的案件</p></div>}
+                                </div>
+                            )}
+
+                            {/* 底部高效分頁控制列 */}
+                            {totalItems > 0 && (
+                                <div className="mt-3 flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-2.5 rounded-2xl shadow-soft border border-slate-100 text-xs font-bold text-slate-600 shrink-0">
+                                    <div className="flex items-center gap-2">
+                                        <span>共 <strong className="text-primary">{totalItems}</strong> 筆</span>
+                                        <span className="text-slate-300">|</span>
+                                        <label className="flex items-center gap-1.5">
+                                            每頁
+                                            <select value={pageSize} onChange={e => { onPageSizeChange(Number(e.target.value)); onPageChange(1); }} className="rounded-lg px-2 py-1 text-xs font-bold bg-slate-100">
+                                                <option value={30}>30 筆</option>
+                                                <option value={50}>50 筆</option>
+                                                <option value={100}>100 筆</option>
+                                                <option value={0}>全部顯示</option>
+                                            </select>
+                                        </label>
                                     </div>
-                                ))}
-                            </div>
+                                    {pageSize > 0 && (
+                                        <div className="flex items-center gap-1.5">
+                                            <button type="button" disabled={safePage <= 1} onClick={() => goPage(1)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 hover:text-primary disabled:opacity-40">首頁</button>
+                                            <button type="button" disabled={safePage <= 1} onClick={() => goPage(safePage - 1)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 hover:text-primary disabled:opacity-40">上一頁</button>
+                                            <span className="px-2 text-slate-700">第 <strong className="text-primary">{safePage}</strong> / {totalPages} 頁</span>
+                                            <button type="button" disabled={safePage >= totalPages} onClick={() => goPage(safePage + 1)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 hover:text-primary disabled:opacity-40">下一頁</button>
+                                            <button type="button" disabled={safePage >= totalPages} onClick={() => goPage(totalPages)} className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 hover:text-primary disabled:opacity-40">末頁</button>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                         </>
                     )}
                 </div>
@@ -1484,16 +1571,20 @@
             const [view, setView] = useState('LIST'), [cases, setCases] = useState([]), [selectedCase, setSelectedCase] = useState(null);
             const [showNotif, setShowNotif] = useState(false), [showMenu, setShowMenu] = useState(false);
             const [showFb, setShowFb] = useState(false), [showTheme, setShowTheme] = useState(false), [showImport, setShowImport] = useState(false);
-            const [syncStatus, setSyncStatus] = useState('CONNECTING'), [sysModal, setSysModal] = useState({ isOpen: false });
+            const [syncStatus, setSyncStatus] = useState('LOCAL_ONLY');
+            const [sysModal, setSysModal] = useState({ isOpen: false });
             const [activeTab, setActiveTab] = useState('PROCESSING');
 
-            // 提升搜尋狀態至主容器，確保開啟案件詳情再返回清單時不會重置搜尋條件
+            // 提升搜尋與分頁狀態至主容器，確保開啟案件詳情再返回清單時不會重置條件與頁碼
             const [searchNormal, setSearchNormal] = useState({ ...EMPTY_SEARCH });
             const [searchSpecial, setSearchSpecial] = useState({ ...EMPTY_SEARCH });
             const [showAdvNormal, setShowAdvNormal] = useState(false);
             const [showAdvSpecial, setShowAdvSpecial] = useState(false);
             const [subTabNormal, setSubTabNormal] = useState('ALL');
             const [subTabSpecial, setSubTabSpecial] = useState('ALL');
+            const [pageNormal, setPageNormal] = useState(1);
+            const [pageSpecial, setPageSpecial] = useState(1);
+            const [pageSize, setPageSize] = useState(50);
 
             const [theme, setTheme] = useState(() => { try { const s = JSON.parse(localStorage.getItem('user_theme_config')); if (s?.primary) return s; } catch {} return THEME_PRESETS[0]; });
             const [fbCfg, setFbCfg] = useState(() => { try { const s = JSON.parse(localStorage.getItem('user_firebase_config')); if (s?.apiKey) return s; } catch {} return DEFAULT_FIREBASE_CONFIG; });
@@ -1530,7 +1621,11 @@
                 return () => { clearInterval(timer); if (unsub) unsub(); };
             }, [fbCfg, colName]);
 
-            useEffect(() => { try { localStorage.setItem('cases_backup', JSON.stringify(cases)); } catch {} }, [cases]);
+            // 延遲寫入本地備份，避免大量案件在更新瞬間同步序列化造成卡頓
+            useEffect(() => {
+                const t = setTimeout(() => { try { localStorage.setItem('cases_backup', JSON.stringify(cases)); } catch {} }, 800);
+                return () => clearTimeout(t);
+            }, [cases]);
 
             const syncDoc = async (id, data) => { if (window.fbStandaloneDb) try { await window.FirebaseModules.setDoc(window.FirebaseModules.doc(window.fbStandaloneDb, colName, id), data); } catch {} };
             const removeDoc = async (id) => { if (window.fbStandaloneDb) try { await window.FirebaseModules.deleteDoc(window.FirebaseModules.doc(window.fbStandaloneDb, colName, id)); } catch {} };
@@ -1680,8 +1775,8 @@
 
                         <div className="flex-1 px-4 md:px-10 pb-4 md:pb-8 overflow-hidden flex flex-col">
                             {view === 'MAP' && <CaseMap cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} />}
-                            {view === 'LIST' && <CaseList cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={false} searchState={searchNormal} onSearchChange={p => setSearchNormal(s => ({...s, ...p}))} onClearSearch={() => setSearchNormal({...EMPTY_SEARCH})} showAdvSearch={showAdvNormal} onToggleAdvSearch={() => setShowAdvNormal(v => !v)} subTab={subTabNormal} onSubTabChange={setSubTabNormal} />}
-                            {view === 'SPECIAL_LIST' && <CaseList cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={true} searchState={searchSpecial} onSearchChange={p => setSearchSpecial(s => ({...s, ...p}))} onClearSearch={() => setSearchSpecial({...EMPTY_SEARCH})} showAdvSearch={showAdvSpecial} onToggleAdvSearch={() => setShowAdvSpecial(v => !v)} subTab={subTabSpecial} onSubTabChange={setSubTabSpecial} />}
+                            {view === 'LIST' && <CaseList cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={false} searchState={searchNormal} onSearchChange={p => { setSearchNormal(s => ({...s, ...p})); setPageNormal(1); }} onClearSearch={() => { setSearchNormal({...EMPTY_SEARCH}); setPageNormal(1); }} showAdvSearch={showAdvNormal} onToggleAdvSearch={() => setShowAdvNormal(v => !v)} subTab={subTabNormal} onSubTabChange={setSubTabNormal} page={pageNormal} onPageChange={setPageNormal} pageSize={pageSize} onPageSizeChange={setPageSize} />}
+                            {view === 'SPECIAL_LIST' && <CaseList cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={true} searchState={searchSpecial} onSearchChange={p => { setSearchSpecial(s => ({...s, ...p})); setPageSpecial(1); }} onClearSearch={() => { setSearchSpecial({...EMPTY_SEARCH}); setPageSpecial(1); }} showAdvSearch={showAdvSpecial} onToggleAdvSearch={() => setShowAdvSpecial(v => !v)} subTab={subTabSpecial} onSubTabChange={setSubTabSpecial} page={pageSpecial} onPageChange={setPageSpecial} pageSize={pageSize} onPageSizeChange={setPageSize} />}
                             {view === 'CREATE' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('LIST')} isSpecialMode={false} />}
                             {view === 'CREATE_SPECIAL' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('SPECIAL_LIST')} isSpecialMode={true} />}
                             {view === 'DETAIL' && selectedCase && <CaseDetail
