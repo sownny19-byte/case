@@ -2037,11 +2037,6 @@
             const [isSubmitting, setIsSubmitting] = useState(false);
             const [modalConfig, setModalConfig] = useState({ isOpen: false });
             const isSpecialMode = caseData.caseType === 'SPECIAL';
-            const isReplyMode = !isSpecialMode && caseData.category === 'REPLY';
-            const isForwardMode = !isSpecialMode && caseData.category === 'FORWARD';
-            const isA1Mode = !isSpecialMode && caseData.category === 'A1';
-            const isA2Mode = !isSpecialMode && caseData.category === 'A2';
-            const isOtherUnitMode = !isSpecialMode && caseData.category === 'OTHER_UNIT';
             const [editingHistoryIdx, setEditingHistoryIdx] = useState(null);
             const [editingHistoryContent, setEditingHistoryContent] = useState('');
 
@@ -2050,12 +2045,13 @@
             const [editingStageNameIdx, setEditingStageNameIdx] = useState(null);
             const [editingStageNameVal, setEditingStageNameVal] = useState('');
 
-            // 正規化階段陣列（若舊案件無 stages 則自動將第一階段包裝生成）
+            // 正規化階段陣列（若舊案件無 stages 則自動將第一階段包裝生成，並保留各階段獨立的案件類別）
             const stages = useMemo(() => {
                 if (Array.isArray(caseData.stages) && caseData.stages.length > 0) {
                     return caseData.stages.map((s, idx) => ({
                         ...s,
                         name: s.name || getDefaultStageName(idx),
+                        category: s.category || caseData.category,
                         content: s.content !== undefined ? s.content : (idx === 0 ? (caseData.content || '') : ''),
                         petitionerName: s.petitionerName !== undefined ? s.petitionerName : (idx === 0 ? (caseData.petitioner?.name || '') : ''),
                         extData: { ...(s.extData || (idx === 0 ? caseData.extData : {}) || {}) }
@@ -2064,6 +2060,7 @@
                 return [{
                     id: 'STAGE_1',
                     name: '第一階段',
+                    category: caseData.category,
                     createdAt: caseData.createdAt || getLocalISODate(),
                     content: caseData.content || '',
                     petitionerName: caseData.petitioner?.name || '',
@@ -2073,6 +2070,14 @@
 
             const safeStageIdx = activeStageIdx < stages.length ? activeStageIdx : 0;
             const currentStage = stages[safeStageIdx] || stages[0];
+            const currentStageCategory = currentStage?.category || caseData.category;
+
+            // 依據「目前檢視階段的案件類別」決定呈現的表單欄位
+            const isReplyMode = !isSpecialMode && currentStageCategory === 'REPLY';
+            const isForwardMode = !isSpecialMode && currentStageCategory === 'FORWARD';
+            const isA1Mode = !isSpecialMode && currentStageCategory === 'A1';
+            const isA2Mode = !isSpecialMode && currentStageCategory === 'A2';
+            const isOtherUnitMode = !isSpecialMode && currentStageCategory === 'OTHER_UNIT';
 
             const [isEditingAddress, setEditingAddress] = useState(false);
             const [editedAddress, setEditedAddress] = useState('');
@@ -2182,6 +2187,7 @@
                 const newStage = {
                     id: 'STAGE_' + Date.now() + '_' + nextIdx,
                     name: newStageName,
+                    category: caseData.category,
                     createdAt: getLocalISODate(),
                     content: '',
                     petitionerName: '',
@@ -2219,6 +2225,46 @@
                     history: updatedHistory
                 });
                 setActiveStageIdx(nextIdx);
+            };
+
+            // 更改第二階段(含以上)的案件類別，並自動調整該階段對應之欄位與期限
+            const handleChangeStageCategory = async (newCategory) => {
+                const stExt = { ...(currentStage?.extData || {}), ...editExtData };
+                const baseDate = stExt.surveyDate || stExt.replyDate || stExt.receiveDate;
+
+                if (newCategory === 'A1') {
+                    stExt.recordDeadline = '';
+                    stExt.recordActualDate = '';
+                    if (baseDate) stExt.completionDeadline = calculateMonthsDeadline(baseDate, 1);
+                } else if (['A2', 'OTHER_UNIT'].includes(newCategory)) {
+                    stExt.recordDeadline = '';
+                    stExt.recordActualDate = '';
+                    if (baseDate) stExt.completionDeadline = calculateMonthsDeadline(baseDate, 2);
+                } else if (['REPLY', 'FORWARD'].includes(newCategory)) {
+                    stExt.recordDeadline = '';
+                    stExt.recordActualDate = '';
+                    if (newCategory === 'REPLY' && baseDate) {
+                        stExt.completionDeadline = calculateMonthsDeadline(baseDate, 2);
+                    }
+                } else {
+                    if (stExt.surveyDate && !stExt.recordDeadline) {
+                        stExt.recordDeadline = calculateWorkingDays(stExt.surveyDate, 3);
+                    }
+                    if (baseDate && !stExt.completionDeadline) {
+                        stExt.completionDeadline = calculateMonthsDeadline(baseDate, 2);
+                    }
+                }
+
+                const updatedStages = stages.map((s, i) => i === safeStageIdx ? {
+                    ...s,
+                    category: newCategory,
+                    extData: stExt
+                } : s);
+                const nextRootExt = buildRootExtFromStages(updatedStages);
+                await onUpdateBasicInfo(caseData.id, {
+                    stages: updatedStages,
+                    extData: nextRootExt
+                });
             };
 
             // 修改階段名稱
@@ -2443,7 +2489,7 @@
                                         )}
                                     </div>
                                     <div className="text-slate-500 font-medium mb-6 space-y-1">
-                                        {caseData.category === 'SELF' ? (
+                                        {currentStageCategory === 'SELF' ? (
                                             <p className="text-slate-400">自辦案件 (無陳情人)</p>
                                         ) : isA1Mode ? (
                                             <p className="font-bold text-rose-700">主政單位：{currentStage?.extData?.hostUnit || caseData.extData?.hostUnit || '-'}</p>
@@ -2466,7 +2512,7 @@
                                         <span className="text-xs font-black text-primary uppercase tracking-wider flex items-center gap-1.5">
                                             <Icons.List /> 各階段內容閱覽 ({stages.length} 階段)
                                         </span>
-                                        <p className="text-[11px] text-slate-400 mt-0.5">點擊階段卡片可切換檢視與編輯，第二階段後欄位均為選填</p>
+                                        <p className="text-[11px] text-slate-400 mt-0.5">點擊階段卡片可切換檢視與編輯，第二階段起可更改類別且欄位皆為選填</p>
                                     </div>
                                     {caseData.status !== 'CLOSED' && (
                                         <button
@@ -2482,9 +2528,11 @@
                                 <div className="space-y-3">
                                     {stages.map((st, idx) => {
                                         const isCurrent = idx === safeStageIdx;
+                                        const stCat = st.category || caseData.category;
                                         const stExt = st.extData || {};
+                                        const stDocNoLabel = stCat === 'REPLY' ? '回復文號' : stCat === 'FORWARD' ? '函轉文號' : '會勘通知文號';
                                         const stDocNo = stExt.surveyDocNo || stExt.replyDocNo || '';
-                                        const stTime = ['REPLY', 'FORWARD'].includes(caseData.category) ? (stExt.replyDate || '') : formatDateTime(stExt.surveyDate);
+                                        const stTime = ['REPLY', 'FORWARD'].includes(stCat) ? (stExt.replyDate || '') : formatDateTime(stExt.surveyDate);
                                         const stResolution = stExt.surveyResolution || stExt.replyContent || stExt.handlingStatus || '';
                                         return (
                                             <div
@@ -2511,6 +2559,7 @@
                                                             <span className={`px-2.5 py-0.5 rounded-full text-xs font-black ${isCurrent ? 'bg-primary text-white' : 'bg-slate-200 text-slate-700'}`}>
                                                                 {st.name || getDefaultStageName(idx)}
                                                             </span>
+                                                            <CategoryBadge category={stCat} customName={stExt.customCategory || caseData.extData?.customCategory} />
                                                             {isCurrent && <span className="text-[11px] font-bold text-primary">● 檢視/編輯中</span>}
                                                         </div>
                                                     )}
@@ -2544,15 +2593,15 @@
                                                     <div><span className="text-slate-400">收文/收件：</span><span className="font-bold">{stExt.receiveDate || '-'}</span></div>
                                                     <div><span className="text-slate-400">承辦人：</span><span className="font-bold">{stExt.assignee || '-'}</span></div>
                                                     {!isSpecialMode && (
-                                                        <div className="col-span-2 truncate"><span className="text-slate-400">{docNoLabel}：</span><span className="font-bold">{stDocNo || '-'}</span></div>
+                                                        <div className="col-span-2 truncate"><span className="text-slate-400">{stDocNoLabel}：</span><span className="font-bold">{stDocNo || '-'}</span></div>
                                                     )}
-                                                    {!isSpecialMode && !['REPLY', 'FORWARD'].includes(caseData.category) && (
+                                                    {!isSpecialMode && !['REPLY', 'FORWARD'].includes(stCat) && (
                                                         <div className="col-span-2"><span className="text-slate-400">會勘時間：</span><span className="font-bold">{stTime && stTime !== '-' ? stTime : '-'}</span></div>
                                                     )}
-                                                    {!isSpecialMode && isReplyMode && (
+                                                    {!isSpecialMode && stCat === 'REPLY' && (
                                                         <div className="col-span-2"><span className="text-slate-400">回復日期：</span><span className="font-bold">{stExt.replyDate || '-'}</span></div>
                                                     )}
-                                                    {st.content && !isA1Mode && (
+                                                    {st.content && stCat !== 'A1' && (
                                                         <div className="col-span-2 text-slate-600 bg-slate-50 p-2 rounded-xl mt-1 line-clamp-2">
                                                             <span className="text-slate-400 font-bold">{isSpecialMode ? '交辦內容：' : '陳情內容：'}</span>{st.content}
                                                         </div>
@@ -2593,7 +2642,7 @@
                                     <div className="flex flex-col gap-3 animate-fade-in">
                                         <div><label className="text-xs font-bold text-slate-500 block mb-1">收文 / 收件日期 (選填)</label><input type="date" className="w-full rounded-xl px-3 py-2 border border-slate-300 bg-white" value={editBasicInfoData.receiveDate} onChange={e => setEditBasicInfoData({...editBasicInfoData, receiveDate: e.target.value})} /></div>
                                         <div><label className="text-xs font-bold text-slate-500 block mb-1">承辦人 (選填)</label><input type="text" className="w-full rounded-xl px-3 py-2 border border-slate-300 bg-white" value={editBasicInfoData.assignee} onChange={e => setEditBasicInfoData({...editBasicInfoData, assignee: e.target.value})} /></div>
-                                        {!isSpecialMode && !['SELF', 'A1'].includes(caseData.category) && (
+                                        {!isSpecialMode && !['SELF', 'A1'].includes(currentStageCategory) && (
                                             <div><label className="text-xs font-bold text-slate-500 block mb-1">陳情人 (選填)</label><input type="text" className="w-full rounded-xl px-3 py-2 border border-slate-300 bg-white" value={editBasicInfoData.petitionerName} onChange={e => setEditBasicInfoData({...editBasicInfoData, petitionerName: e.target.value})} /></div>
                                         )}
                                         {!isSpecialMode && (isA1Mode || isA2Mode || isOtherUnitMode) && (
@@ -2709,6 +2758,53 @@
                                     </button>
                                 )}
                             </div>
+
+                            {/* 第二階段(含以上)可獨立切換本階段的案件類別 */}
+                            {safeStageIdx > 0 && (
+                                <div className="mb-6 p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 flex flex-col sm:flex-row sm:items-center gap-3">
+                                    <div className="flex-1 space-y-1">
+                                        <label className="text-xs font-black text-primary block">本階段案件類別（更改後下方及左側欄位將自動切換為對應類別）</label>
+                                        <select
+                                            disabled={caseData.status === 'CLOSED'}
+                                            className="w-full rounded-xl px-4 py-2.5 bg-white border border-indigo-200 font-bold text-sm text-slate-700"
+                                            value={currentStageCategory}
+                                            onChange={e => handleChangeStageCategory(e.target.value)}
+                                        >
+                                            {isSpecialMode ? (
+                                                <>
+                                                    <option value="DIRECTOR">局長案</option>
+                                                    <option value="TEMP">臨時交辦案件</option>
+                                                    <option value="OTHER_SPECIAL">其他(特殊)</option>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <option value="SURVEY">會勘</option>
+                                                    <option value="REPLY">回復</option>
+                                                    <option value="A1">A1事故</option>
+                                                    <option value="A2">A2事故</option>
+                                                    <option value="FORWARD">函轉</option>
+                                                    <option value="SELF">自辦</option>
+                                                    <option value="OTHER_UNIT">其他單位辦理</option>
+                                                    <option value="OTHER">其他</option>
+                                                </>
+                                            )}
+                                        </select>
+                                    </div>
+                                    {!isSpecialMode && currentStageCategory === 'OTHER' && (
+                                        <div className="flex-1 space-y-1">
+                                            <label className="text-xs font-bold text-slate-600 block">自訂類別名稱</label>
+                                            <input
+                                                type="text"
+                                                disabled={caseData.status === 'CLOSED'}
+                                                placeholder="輸入自訂類別名稱"
+                                                className="w-full rounded-xl px-4 py-2.5 bg-white border border-indigo-200 text-sm"
+                                                value={editExtData.customCategory || ''}
+                                                onChange={e => setEditExtData({...editExtData, customCategory: e.target.value})}
+                                            />
+                                        </div>
+                                    )}
+                                </div>
+                            )}
                             
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                                 {isSpecialMode ? (
