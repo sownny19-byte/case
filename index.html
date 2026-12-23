@@ -20,6 +20,8 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
     <script>if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';</script>
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <!-- PptxGenJS (匯出 PowerPoint 初步簡報 .pptx) -->
+    <script src="https://cdn.jsdelivr.net/npm/pptxgenjs@3.12.0/dist/pptxgen.bundle.js"></script>
 
     <script>
         tailwind.config = {
@@ -273,6 +275,1155 @@
         };
 
         // ============================================================================
+        // 2B. 歷程彙整、決議共同點與差異分析及簡報 (PPTX / Excel) 匯出模組
+        // ============================================================================
+        const TOPIC_RULES = [
+            { id: 'marking', name: '標線與停車管制', re: /標線|紅線|黃線|白線|行穿線|斑馬線|標線型人行道|停止線|網狀線|槽化|停車格|禁停|車道|左轉道|減速|箭頭|補繪|塗銷|繪設/g, short: '優先辦理標線補繪、紅黃線調整及行穿線／停止線退縮或增繪，快速釐清路權。', long: '併同路段重新刨鋪檢討車道配置與停車供需，建立一致化標線改善標準。' },
+            { id: 'signal',  name: '號誌與時制優化', re: /號誌|紅綠燈|閃光|閃紅|閃黃|秒數|時相|左轉保護|行人專用|行人早開|觸動|連貫|週期|燈箱|倒數|三色/g, short: '調整尖離峰號誌時制、檢討行人早開或專用時相及閃光時段，降低人車交織。', long: '評估增設或升級三色號誌、左轉保護時相及幹道連鎖控制，並持續觀察路口延滯。' },
+            { id: 'sign',    name: '標誌與安全設施', re: /標誌|反光鏡|反射鏡|防撞桿|軟質|護欄|拒馬|限速|禁行|單行道|警示|太陽能|標牌|牌面|導引|減速丘/g, short: '立即增設或調整警示標誌、反光鏡、防撞桿或減速設施，強化駕駛辨識與視距提醒。', long: '盤點周邊路口牌面整合共桿，減少視覺干擾並提升夜間反光與指引效能。' },
+            { id: 'coord',   name: '道路工程與跨單位協調', re: /工程|刨鋪|路平|水溝|側溝|電桿|台電|遷移|路燈|路樹|管線|養工|工務|區公所|公車|候車亭|土地|用地|退縮|庇護島/g, short: '發函請養工處、區公所或管線單位先期辦理障礙排除、修剪或局部整修。', long: '納入跨局處道路改善或人本交通專案計畫，統籌用地、實體人行道及管線遷移。' },
+            { id: 'safety',  name: '事故防制與執法管理', re: /A1|A2|事故|車禍|肇事|違停|違規|警察|分局|科技執法|測速|超速|視距|死角|會車|學校|通學|熱點/g, short: '協請轄區警分局針對違規停車與超速熱點加強巡邏取締，並檢討視距遮蔽問題。', long: '針對高事故風險路口建立事故追蹤機制，必要時提報道安會報評估科技執法或幾何改造。' }
+        ];
+
+        const STANCE_RULES = {
+            approve: /同意|增設|繪設|補繪|調整|改善|辦理|錄案|設置|劃設|退縮|延長|增繪|遷移|派工|塗銷|改繪|重新/,
+            keep: /維持現狀|暫緩|不宜|無須|免設|免派工|不予|無法|窒礙難行|尚屬良好|已足夠|先觀察|暫不/,
+            refer: /函轉|轉請|請.*公所|養工|工務|警分局|警察|台電|管線|主政|權責單位/
+        };
+
+        // 將挑選的案件（含各多階段 stages）展開為依時間排序之歷程節點
+        const buildTimelineEntries = (selectedCases, sortOrder = 'ASC') => {
+            const entries = [];
+            const statusText = { PENDING: '辦理中', CLOSED: '已結案', MERGED: '已併案' };
+
+            selectedCases.forEach(c => {
+                const stList = (Array.isArray(c.stages) && c.stages.length > 0)
+                    ? c.stages
+                    : [{ id: 'STAGE_1', name: '第一階段', category: c.category, content: c.content || '', petitionerName: c.petitioner?.name || '', extData: c.extData || {} }];
+
+                stList.forEach((st, idx) => {
+                    const e = { ...(idx === 0 ? (c.extData || {}) : {}), ...(st.extData || {}) };
+                    const cat = st.category || c.category;
+                    const catLabel = cat === 'OTHER' ? (e.customCategory || '其他') : (CATEGORIES[cat]?.label || cat);
+                    const receiveDate = e.receiveDate || (idx === 0 ? c.createdAt : '') || '';
+                    const rawSurvey = c.caseType === 'SPECIAL'
+                        ? (e.assignDate || '')
+                        : (['REPLY', 'FORWARD'].includes(cat) ? (e.replyDate || '') : (e.surveyDate || ''));
+                    const rawSort = rawSurvey || receiveDate || c.createdAt || '';
+                    const sortDate = rawSort ? String(rawSort).substring(0, 10) : '0000-00-00';
+                    const resolution = (e.surveyResolution || e.replyContent || e.handlingStatus || '').trim();
+                    const content = (st.content ?? (idx === 0 ? c.content : '') ?? '').trim();
+
+                    entries.push({
+                        uid: `${c.id}_${idx}`,
+                        caseId: c.id,
+                        caseRef: c,
+                        caseType: c.caseType || 'NORMAL',
+                        stageIdx: idx,
+                        stageName: st.name || getDefaultStageName(idx),
+                        category: cat,
+                        categoryLabel: catLabel,
+                        customCategory: e.customCategory || c.extData?.customCategory || '',
+                        status: c.status || 'PENDING',
+                        statusLabel: statusText[c.status] || c.status || '辦理中',
+                        district: c.location?.district || (c.caseType === 'SPECIAL' ? '特殊交辦' : ''),
+                        address: c.location?.address || (c.caseType === 'SPECIAL' ? '長官交辦事項' : ''),
+                        petitioner: (st.petitionerName ?? (idx === 0 ? c.petitioner?.name : '') ?? '').trim(),
+                        hostUnit: (e.hostUnit || '').trim(),
+                        forwardUnit: (e.forwardUnit || '').trim(),
+                        assignee: (e.assignee || '').trim(),
+                        docNo: (e.surveyDocNo || e.replyDocNo || '').trim(),
+                        recordDocNo: (e.recordDocNo || '').trim(),
+                        receiveDate: receiveDate ? String(receiveDate).substring(0, 10) : '-',
+                        surveyDate: rawSurvey || '',
+                        surveyDateDisplay: rawSurvey ? formatDateTime(rawSurvey) : '-',
+                        sortDate,
+                        content,
+                        resolution,
+                        dispatchDate: e.dispatchDate || '',
+                        noDispatchRequired: !!e.noDispatchRequired,
+                        completionDate: e.completionDate || '',
+                        completionDeadline: e.completionDeadline || '',
+                        note: (e.note || '').trim()
+                    });
+                });
+            });
+
+            entries.sort((a, b) => {
+                const cmpDate = (a.sortDate || '0000-00-00').localeCompare(b.sortDate || '0000-00-00');
+                if (cmpDate !== 0) return sortOrder === 'DESC' ? -cmpDate : cmpDate;
+                const cmpRecv = (a.receiveDate || '').localeCompare(b.receiveDate || '');
+                if (cmpRecv !== 0) return sortOrder === 'DESC' ? -cmpRecv : cmpRecv;
+                return sortOrder === 'DESC' ? (b.stageIdx - a.stageIdx) : (a.stageIdx - b.stageIdx);
+            });
+
+            return entries;
+        };
+
+        // 分析挑選案件與歷程節點之統計指標、改善決議共同點、差異演變與行動建議
+        const analyzeHistoryTimeline = (selectedCases = [], entries = []) => {
+            const totalCases = selectedCases.length;
+            const totalEvents = entries.length;
+            const closedCases = selectedCases.filter(c => c.status === 'CLOSED' || c.status === 'MERGED').length;
+            const pendingCases = totalCases - closedCases;
+            const closeRate = totalCases ? Math.round((closedCases / totalCases) * 100) : 0;
+            const dispatchedEvents = entries.filter(en => !!en.dispatchDate).length;
+            const completedEvents = entries.filter(en => !!en.completionDate).length;
+
+            const validDates = entries
+                .map(en => en.sortDate)
+                .filter(d => d && d !== '0000-00-00')
+                .sort();
+            const dateRange = validDates.length === 0
+                ? '-'
+                : (validDates[0] === validDates[validDates.length - 1]
+                    ? validDates[0]
+                    : `${validDates[0]} ~ ${validDates[validDates.length - 1]}`);
+
+            // 統計核心地點
+            const locCounter = new Map();
+            selectedCases.forEach(c => {
+                const dist = c.location?.district || (c.caseType === 'SPECIAL' ? '特殊交辦' : '');
+                const addr = (c.location?.address || (c.caseType === 'SPECIAL' ? '長官交辦事項' : '未填寫地點')).trim();
+                const label = `${dist}${dist && addr && !addr.startsWith(dist) ? ' ' : ''}${addr}`.trim() || '未填寫地點';
+                locCounter.set(label, (locCounter.get(label) || 0) + 1);
+            });
+            const topLocations = Array.from(locCounter.entries()).sort((a, b) => b[1] - a[1]);
+
+            // 統計陳情人 / 申請單位重複次數
+            const petCounter = new Map();
+            entries.forEach(en => {
+                const p = en.petitioner || en.hostUnit;
+                if (p) petCounter.set(p, (petCounter.get(p) || 0) + 1);
+            });
+            const topPetitioners = Array.from(petCounter.entries()).sort((a, b) => b[1] - a[1]);
+
+            if (totalCases === 0) {
+                return {
+                    totalCases: 0,
+                    totalEvents: 0,
+                    closedCases: 0,
+                    pendingCases: 0,
+                    closeRate: 0,
+                    dispatchedEvents: 0,
+                    completedEvents: 0,
+                    dateRange: '-',
+                    topLocations: [],
+                    summaryText: '目前尚未挑選任何案件，請先從左側清單勾選欲彙整的案件。',
+                    commonPointsText: '尚無足夠案件資料可供歸納共同點。',
+                    diffPointsText: '尚無足夠案件資料可供比較差異與演變。',
+                    shortTermText: '建議勾選案件後由系統依議題自動產生短期改善措施。',
+                    midLongTermText: '建議勾選案件後由系統依議題自動產生中長期改善方案。',
+                    trackingText: '目前無待追蹤案件。'
+                };
+            }
+
+            // 議題關鍵詞與決議立場統計（使用 match 避免 /g regex 的 lastIndex 狀態問題）
+            const topicStats = TOPIC_RULES.map(rule => {
+                let eventHits = 0;
+                const kwMap = new Map();
+                entries.forEach(en => {
+                    const combined = `${en.content || ''} ${en.resolution || ''} ${en.note || ''}`;
+                    const matches = combined.match(rule.re);
+                    if (matches && matches.length > 0) {
+                        eventHits++;
+                        matches.forEach(w => kwMap.set(w, (kwMap.get(w) || 0) + 1));
+                    }
+                });
+                const topKeywords = Array.from(kwMap.entries())
+                    .sort((a, b) => b[1] - a[1])
+                    .slice(0, 5)
+                    .map(([w, cnt]) => `${w}(${cnt})`);
+                return { ...rule, eventHits, topKeywords };
+            }).filter(t => t.eventHits > 0).sort((a, b) => b.eventHits - a.eventHits);
+
+            const stanceBuckets = { approve: [], keep: [], refer: [], pending: [] };
+            entries.forEach(en => {
+                const res = (en.resolution || '').trim();
+                if (!res) {
+                    stanceBuckets.pending.push(en);
+                    return;
+                }
+                const hasApprove = STANCE_RULES.approve.test(res);
+                const hasKeep = STANCE_RULES.keep.test(res);
+                const hasRefer = STANCE_RULES.refer.test(res);
+                if (hasApprove) stanceBuckets.approve.push(en);
+                if (hasKeep) stanceBuckets.keep.push(en);
+                if (hasRefer) stanceBuckets.refer.push(en);
+                if (!hasApprove && !hasKeep && !hasRefer) stanceBuckets.pending.push(en);
+            });
+
+            // 1. 綜合摘要
+            const mainLocStr = topLocations.length > 0
+                ? topLocations.slice(0, 3).map(([loc, cnt]) => `${loc}(${cnt}件)`).join('、')
+                : '未指定地點';
+            const mainTopicStr = topicStats.length > 0
+                ? topicStats.slice(0, 3).map(t => t.name).join('、')
+                : '一般交通管理與綜合陳情';
+            const summaryText = [
+                `本次共彙整 ${totalCases} 件案件（展開 ${totalEvents} 筆歷程節點），涵蓋期間為 ${dateRange}。`,
+                `目前已完成結案 ${closedCases} 件（結案率 ${closeRate}%），辦理中 ${pendingCases} 件；歷程中已派工 ${dispatchedEvents} 筆、已完工 ${completedEvents} 筆。`,
+                `主要集中地點：${mainLocStr}；核心關注議題以「${mainTopicStr}」為主。`
+            ].join('\n');
+
+            // 2. 共同點與重複訴求
+            const commonLines = [];
+            if (topicStats.length > 0) {
+                commonLines.push('● 重複出現之改善主題：');
+                topicStats.forEach(t => {
+                    const kwTxt = t.topKeywords.length ? `（關鍵詞：${t.topKeywords.join('、')}）` : '';
+                    commonLines.push(`  - ${t.name}：共涉及 ${t.eventHits} 筆歷程${kwTxt}`);
+                });
+            } else {
+                commonLines.push('● 改善主題：各案目前文字描述較為分散或尚未填寫詳細決議，尚未命中特定工程主題規則。');
+            }
+            const repeatLocs = topLocations.filter(([, cnt]) => cnt > 1);
+            if (repeatLocs.length > 0) {
+                commonLines.push(`● 反覆陳情熱點：${repeatLocs.map(([loc, cnt]) => `${loc}（${cnt}件）`).join('、')}`);
+            }
+            const repeatPets = topPetitioners.filter(([, cnt]) => cnt > 1);
+            if (repeatPets.length > 0) {
+                commonLines.push(`● 重複反映單位／申請人：${repeatPets.slice(0, 5).map(([p, cnt]) => `${p}（${cnt}筆）`).join('、')}`);
+            }
+            if (stanceBuckets.approve.length > 0) {
+                commonLines.push(`● 共同決議方向：共 ${stanceBuckets.approve.length} 筆決議傾向同意增設／調整／派工改善，顯示多數陳情訴求具備明確辦理方向。`);
+            }
+            const commonPointsText = commonLines.join('\n');
+
+            // 3. 差異與演變
+            const diffLines = [
+                '● 各期／各案決議立場分布：',
+                `  - 同意改善／派工辦理：${stanceBuckets.approve.length} 筆`,
+                `  - 維持現狀／暫緩或不宜設置：${stanceBuckets.keep.length} 筆`,
+                `  - 函轉／轉請權責單位協處：${stanceBuckets.refer.length} 筆`,
+                `  - 尚未填寫決議或待研判：${stanceBuckets.pending.length} 筆`
+            ];
+            if (stanceBuckets.keep.length > 0 && stanceBuckets.approve.length > 0) {
+                diffLines.push('● 立場差異提醒：同批案件同時存在「同意改善」與「維持現狀／暫緩」結論，建議對照現場條件、會勘時間先後及不同訴求差異，統一說明口徑。');
+            }
+            const ascEntries = [...entries].sort((a, b) => (a.sortDate || '0000-00-00').localeCompare(b.sortDate || '0000-00-00'));
+            if (ascEntries.length >= 2) {
+                const earliest = ascEntries[0];
+                const latest = ascEntries[ascEntries.length - 1];
+                diffLines.push('● 時間序列演變：');
+                diffLines.push(`  - 早期（${earliest.sortDate !== '0000-00-00' ? earliest.sortDate : earliest.receiveDate}｜${earliest.stageName}）：${(earliest.resolution || earliest.content || '無文字紀錄').slice(0, 80)}`);
+                diffLines.push(`  - 近期（${latest.sortDate !== '0000-00-00' ? latest.sortDate : latest.receiveDate}｜${latest.stageName}）：${(latest.resolution || latest.content || '無文字紀錄').slice(0, 80)}`);
+            }
+            const diffPointsText = diffLines.join('\n');
+
+            // 4. 短期與中長期建議
+            const shortTermText = topicStats.length > 0
+                ? topicStats.map((t, idx) => `${idx + 1}. 【${t.name}】${t.short}`).join('\n')
+                : '1. 先行盤點各案會勘決議與現場條件，針對標線褪色、視距不足或牌面模糊等簡易項目優先派工改善。\n2. 對於尚未完成會勘紀錄取號或尚未派工案件，排定完成時程並回覆陳情人最新進度。';
+
+            const midLongTermText = topicStats.length > 0
+                ? topicStats.map((t, idx) => `${idx + 1}. 【${t.name}】${t.long}`).join('\n')
+                : '1. 彙整同一路口或路段歷次陳情原因，評估是否納入整體道路改造或跨局處專案辦理。\n2. 建立改善後追蹤檢視機制，定期評估事故與民怨下降情形，避免重複會勘。';
+
+            // 5. 後續追蹤清單
+            const today = new Date(); today.setHours(0, 0, 0, 0);
+            const todayTime = today.getTime();
+            const openCases = selectedCases.filter(c => c.status !== 'CLOSED' && c.status !== 'MERGED');
+            const trackingLines = [];
+            if (openCases.length === 0) {
+                trackingLines.push('所選案件目前皆已結案或併案，無待追蹤案件。');
+            } else {
+                openCases.forEach((c, idx) => {
+                    const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : null;
+                    const lastSt = stList ? stList[stList.length - 1] : null;
+                    const e = { ...(c.extData || {}), ...(lastSt?.extData || {}) };
+                    const dlInfo = getDeadlineInfo(c, todayTime);
+                    const tag = dlInfo.status === 'OVERDUE'
+                        ? '已逾期'
+                        : dlInfo.status === 'WARNING'
+                            ? `剩 ${dlInfo.daysLeft} 天到期`
+                            : '辦理中';
+                    const loc = c.caseType === 'SPECIAL' ? `特殊交辦（${(c.content || '').slice(0, 18)}）` : `${c.location?.district || ''}${c.location?.address || '未填寫地點'}`;
+                    const disp = e.dispatchDate ? `已派工(${e.dispatchDate})` : (e.noDispatchRequired ? '免派工' : '未派工');
+                    const dlTxt = e.completionDeadline ? `期限:${e.completionDeadline}` : '無期限';
+                    trackingLines.push(`${idx + 1}. [${tag}] ${loc}｜承辦:${e.assignee || '未指派'}｜${disp}｜${dlTxt}`);
+                });
+            }
+            const trackingText = trackingLines.join('\n');
+
+            return {
+                totalCases,
+                totalEvents,
+                closedCases,
+                pendingCases,
+                closeRate,
+                dispatchedEvents,
+                completedEvents,
+                dateRange,
+                topLocations,
+                topicStats,
+                summaryText,
+                commonPointsText,
+                diffPointsText,
+                shortTermText,
+                midLongTermText,
+                trackingText
+            };
+        };
+
+        // 匯出歷程彙整與分析結果至 Excel (.xlsx)
+        const exportHistoryExcel = (title, entries = [], analysis = {}, custom = {}) => {
+            if (!window.XLSX) throw new Error('Excel 匯出模組 (SheetJS) 尚未載入完成，請確認網路連線後重試。');
+            const safeTitle = String(title || '案件歷程彙整').replace(/[\\/:*?"<>|]/g, '_');
+
+            const timelineRows = entries.map((en, idx) => ({
+                '序號': idx + 1,
+                '案件狀態': en.statusLabel || '',
+                '案件類別': en.categoryLabel || '',
+                '階段名稱': en.stageName || '',
+                '申請/收文日期': en.receiveDate || '',
+                '會勘/回復時間': en.surveyDateDisplay || '',
+                '行政區': en.district || '',
+                '詳細地點': en.address || '',
+                '申請人/陳情人': en.petitioner || '',
+                '主政/函轉單位': en.hostUnit || en.forwardUnit || '',
+                '承辦人': en.assignee || '',
+                '發文字號': en.docNo || '',
+                '會勘紀錄文號': en.recordDocNo || '',
+                '陳情/交辦內容': en.content || '',
+                '會勘決議/辦理情形': en.resolution || '',
+                '派工日期': en.dispatchDate || (en.noDispatchRequired ? '免派工' : ''),
+                '完工日期': en.completionDate || '',
+                '結案期限': en.completionDeadline || '',
+                '備註': en.note || ''
+            }));
+
+            const wsTimeline = XLSX.utils.json_to_sheet(
+                timelineRows.length ? timelineRows : [{ '提示': '目前無符合條件之歷程資料' }]
+            );
+            wsTimeline['!cols'] = [
+                { wch: 6 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 18 },
+                { wch: 10 }, { wch: 28 }, { wch: 18 }, { wch: 18 }, { wch: 10 }, { wch: 22 },
+                { wch: 22 }, { wch: 36 }, { wch: 40 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 24 }
+            ];
+
+            const analysisRows = [
+                { '項目': '報表標題', '內容': title || '案件歷程彙整' },
+                { '項目': '製表日期', '內容': getLocalISODate() },
+                { '項目': '涵蓋期間', '內容': analysis.dateRange || '-' },
+                { '項目': '彙整案件數', '內容': `${analysis.totalCases ?? 0} 件（展開 ${analysis.totalEvents ?? entries.length} 筆節點）` },
+                { '項目': '辦理中 / 已結案', '內容': `辦理中 ${analysis.pendingCases ?? 0} 件｜已結案 ${analysis.closedCases ?? 0} 件（結案率 ${analysis.closeRate ?? 0}%）` },
+                { '項目': '派工 / 完工節點', '內容': `已派工 ${analysis.dispatchedEvents ?? 0} 筆｜已完工 ${analysis.completedEvents ?? 0} 筆` },
+                { '項目': '綜合摘要', '內容': (custom?.summary || '').trim() || analysis.summaryText || '-' },
+                { '項目': '改善決議共同點與重複訴求', '內容': (custom?.commonPoints || '').trim() || analysis.commonPointsText || '-' },
+                { '項目': '陳情內容與各期決議差異及演變', '內容': (custom?.diffPoints || '').trim() || analysis.diffPointsText || '-' },
+                { '項目': '短期立即措施建議', '內容': (custom?.shortTerm || '').trim() || analysis.shortTermText || '-' },
+                { '項目': '中長期改善與整合方案', '內容': (custom?.midLongTerm || '').trim() || analysis.midLongTermText || '-' },
+                { '項目': '後續追蹤事項', '內容': (custom?.tracking || '').trim() || analysis.trackingText || '-' }
+            ];
+            const wsAnalysis = XLSX.utils.json_to_sheet(analysisRows);
+            wsAnalysis['!cols'] = [{ wch: 30 }, { wch: 90 }];
+
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, wsTimeline, '案件歷程總表');
+            XLSX.utils.book_append_sheet(wb, wsAnalysis, '共同點與差異分析');
+            XLSX.writeFile(wb, `${safeTitle}_歷程彙整_${getLocalISODate()}.xlsx`);
+        };
+
+        // ============================================================================
+        // 桃園市政府（交通工程科）PPT 樣板視覺引擎與工具
+        // ============================================================================
+        const TY_THEME = {
+            teal: '53C6C6',       // 主視覺藍綠（封面底、頁首條、頁尾條、拉引線）
+            tealDark: '2D9D9D',   // 深藍綠強調
+            iceBg: 'E6F7F7',      // 淡青背景大弧飾
+            slate: '515C62',      // 深鐵灰（地點標題膠囊、KPI 標頭、表格標頭）
+            brown: 'A67665',      // 暖棕（引線卡片標頭膠囊與邊框）
+            sand: 'E9D49B',       // 淺駝色標籤
+            cream: 'F5EEDB',      // 米白底（KPI 數字底、重點框）
+            tableStripe: 'EFEFEF',// 表格斑馬紋（仿樣板第 6 頁）
+            border: 'CBD5E1',     // 細灰邊框
+            text: '1A202C',       // 主文字
+            muted: '5A6570',      // 輔助灰字
+            white: 'FFFFFF',
+            green: '059669',
+            amber: 'D97706',
+            rose: 'DC2626',
+            pink: 'E84C98',       // 桃園標誌桃紅
+            dotYellow: 'F2D03B',  // 桃園標誌黃色塊
+            dotGreen: '7BC057',   // 桃園標誌綠色塊
+            dotBlue: '72C8E8'     // 桃園標誌藍綠色塊
+        };
+
+        // 繪製頁首左上角白色圓框「桃」字徽章（對應樣板第 2–7 頁）
+        const renderTaoyuanHeaderLogoDataUrl = () => {
+            const c = document.createElement('canvas');
+            c.width = 128; c.height = 128;
+            const ctx = c.getContext('2d');
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineWidth = 5;
+            ctx.beginPath();
+            ctx.arc(64, 64, 54, 0, Math.PI * 2);
+            ctx.stroke();
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.strokeStyle = '#FFFFFF';
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            const rr = (x, y, w, h, r = 2) => {
+                ctx.beginPath();
+                ctx.roundRect(x, y, w, h, r);
+                ctx.fill();
+            };
+            // 左側「木」字幾何結構
+            rr(37, 29, 8, 70, 3);
+            rr(25, 45, 31, 7, 3);
+            rr(26, 60, 7, 24, 3);
+            rr(49, 60, 7, 16, 3);
+            // 中右「兆」字幾何結構
+            rr(63, 25, 9, 76, 3);
+            rr(54, 42, 16, 7, 3);
+            rr(51, 70, 14, 7, 3);
+            rr(77, 42, 24, 7, 3);
+            rr(77, 62, 21, 7, 3);
+            rr(77, 42, 8, 48, 3);
+            rr(77, 83, 26, 8, 3);
+            rr(95, 72, 8, 19, 3);
+            try { return c.toDataURL('image/png'); } catch (e) { return null; }
+        };
+
+        // 繪製封面全彩桃園市政府圓形徽章（對應樣板第 1 頁）
+        const renderTaoyuanCoverLogoDataUrl = () => {
+            const c = document.createElement('canvas');
+            c.width = 520; c.height = 520;
+            const ctx = c.getContext('2d');
+
+            // 底部橢圓柔和陰影
+            const sh = ctx.createRadialGradient(260, 488, 10, 260, 488, 118);
+            sh.addColorStop(0, 'rgba(30, 80, 80, 0.28)');
+            sh.addColorStop(1, 'rgba(30, 80, 80, 0)');
+            ctx.fillStyle = sh;
+            ctx.beginPath();
+            ctx.ellipse(260, 488, 120, 14, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 白色主圓形
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.arc(260, 232, 212, 0, Math.PI * 2);
+            ctx.fill();
+
+            // 幾何桃紅「桃」字
+            ctx.fillStyle = '#E84C98';
+            const rr = (x, y, w, h, r = 4) => {
+                ctx.beginPath();
+                ctx.roundRect(x, y, w, h, r);
+                ctx.fill();
+            };
+            // 左側結構
+            rr(172, 100, 22, 210, 4);
+            rr(136, 146, 94, 22, 4);
+            rr(136, 194, 22, 74, 4);
+            rr(208, 194, 22, 56, 4);
+            // 中間主幹與點綴
+            rr(256, 86, 24, 224, 4);
+            rr(222, 142, 42, 22, 4);
+            rr(208, 222, 52, 22, 4);
+            // 右側結構
+            rr(298, 144, 66, 22, 4);
+            rr(298, 200, 56, 22, 4);
+            rr(298, 144, 22, 134, 4);
+            rr(298, 260, 74, 22, 4);
+            rr(350, 230, 22, 52, 4);
+
+            // 黃 / 綠 / 藍綠點綴色塊
+            ctx.fillStyle = '#F2D03B'; ctx.fillRect(136, 100, 24, 24);
+            ctx.fillStyle = '#7BC057'; ctx.fillRect(210, 266, 24, 24);
+            ctx.fillStyle = '#72C8E8'; ctx.fillRect(352, 192, 24, 24);
+
+            // 文字：桃園市政府
+            ctx.fillStyle = '#334155';
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 42px "Microsoft JhengHei", "Noto Sans TC", sans-serif';
+            ctx.fillText('桃 園 市 政 府', 260, 362);
+            ctx.fillStyle = '#64748B';
+            ctx.font = 'bold 14px "Microsoft JhengHei", sans-serif';
+            ctx.fillText('TAOYUAN CITY GOVERNMENT', 260, 392);
+
+            try { return c.toDataURL('image/png'); } catch (e) { return null; }
+        };
+
+        // 繪製內頁白底＋右上與左下淡青色大弧形裝飾（對應樣板第 2–7 頁）
+        const renderTaoyuanSlideBgDataUrl = () => {
+            const c = document.createElement('canvas');
+            c.width = 1280; c.height = 720;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, 1280, 720);
+
+            ctx.fillStyle = '#E6F7F7';
+            // 右上大弧飾
+            ctx.beginPath();
+            ctx.arc(1240, 260, 340, 0, Math.PI * 2);
+            ctx.fill();
+            // 左下弧飾
+            ctx.beginPath();
+            ctx.arc(20, 680, 290, 0, Math.PI * 2);
+            ctx.fill();
+            // 中央白色主圓潤底，保留角落淡青弧形
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.ellipse(630, 360, 675, 415, -0.06, 0, Math.PI * 2);
+            ctx.fill();
+
+            try { return c.toDataURL('image/png'); } catch (e) { return null; }
+        };
+
+        // 套用桃園市政府內頁頁首、頁尾與背景裝飾
+        const applyTaoyuanChrome = (slide, { pptx, slideTitle, pageNo, bgDataUrl, headerLogoUrl, footerLabel }) => {
+            const FONT = 'Microsoft JhengHei';
+            slide.background = bgDataUrl ? { data: bgDataUrl } : { color: TY_THEME.white };
+            // 頁首藍綠條
+            slide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.333, h: 0.72, fill: { color: TY_THEME.teal }, line: { type: 'none' } });
+            if (headerLogoUrl) {
+                slide.addImage({ data: headerLogoUrl, x: 0.14, y: 0.08, w: 0.56, h: 0.56 });
+            }
+            slide.addText(slideTitle, { x: 0.82, y: 0.08, w: 12.1, h: 0.56, fontSize: 23, bold: true, color: TY_THEME.white, fontFace: FONT, valign: 'middle' });
+            // 頁尾藍綠條
+            slide.addShape(pptx.ShapeType.rect, { x: 0, y: 6.96, w: 13.333, h: 0.54, fill: { color: TY_THEME.teal }, line: { type: 'none' } });
+            if (footerLabel) {
+                slide.addText(`交通工程科  |  ${footerLabel}  |  製表日：${getLocalISODate()}`, { x: 0.35, y: 7.06, w: 10.6, h: 0.34, fontSize: 9.5, color: 'E6F9F9', fontFace: FONT, valign: 'middle' });
+            }
+            if (pageNo !== undefined && pageNo !== null) {
+                slide.addText(String(pageNo), { x: 11.8, y: 7.06, w: 1.15, h: 0.34, fontSize: 12, bold: true, color: TY_THEME.slate, align: 'right', fontFace: FONT, valign: 'middle' });
+            }
+        };
+
+        // 精確繪製 PowerPoint 原生直線／斜線（避免 PptxGenJS 斜線 flipV 反向陷阱）
+        const addLeaderLine = (slide, pptx, x1, y1, x2, y2, color = TY_THEME.teal, width = 2.2) => {
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const isHoriz = Math.abs(dy) < 0.004;
+            const isVert = Math.abs(dx) < 0.004;
+            slide.addShape(pptx.ShapeType.line, {
+                x: Math.min(x1, x2),
+                y: Math.min(y1, y2),
+                w: isVert ? 0 : Math.abs(dx),
+                h: isHoriz ? 0 : Math.abs(dy),
+                flipV: (!isHoriz && !isVert) ? (dx * dy < 0) : false,
+                line: { color, width }
+            });
+        };
+
+        // 依「位置圖以第一個案件為主」原則，取得主位置資訊
+        const getPrimaryLocationFromCases = (selectedCases = []) => {
+            if (!selectedCases.length) {
+                const fb = DISTRICT_COORDS['桃園區'];
+                return { district: '桃園區', address: '未指定地點', fullLocation: '桃園區', lat: fb.lat, lng: fb.lng, isFallback: true, sourceCase: null, sourceIndex: 0 };
+            }
+            let srcIdx = selectedCases.findIndex(c => c.caseType !== 'SPECIAL' && c.location?.lat && c.location?.lng);
+            if (srcIdx === -1) srcIdx = 0;
+            const primary = selectedCases[srcIdx];
+            const dist = primary.location?.district || (primary.caseType === 'SPECIAL' ? '特殊交辦' : '桃園區');
+            const addr = (primary.location?.address || (primary.caseType === 'SPECIAL' ? '長官交辦事項' : '未填寫地點')).trim();
+            const fb = DISTRICT_COORDS[dist] || DISTRICT_COORDS['桃園區'];
+            const hasExact = !!(primary.location?.lat && primary.location?.lng && !primary.location?.isFallback);
+            return {
+                district: dist,
+                address: addr,
+                fullLocation: `${dist}${dist && addr && !addr.startsWith(dist) ? ' ' : ''}${addr}`.trim() || '未填寫地點',
+                lat: primary.location?.lat || fb.lat,
+                lng: primary.location?.lng || fb.lng,
+                isFallback: !hasExact,
+                sourceCase: primary,
+                sourceIndex: srcIdx
+            };
+        };
+
+        // Web Mercator 經緯度換算至地圖框內比例位置 (0..1)
+        const projectLatLngToRatio = (lat, lng, centerLat, centerLng, zoom, width, height) => {
+            const worldSize = 256 * Math.pow(2, zoom);
+            const toWorld = (la, ln) => {
+                const x = ((ln + 180) / 360) * worldSize;
+                const rad = (la * Math.PI) / 180;
+                const y = ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * worldSize;
+                return { x, y };
+            };
+            const c = toWorld(centerLat, centerLng);
+            const p = toWorld(lat, lng);
+            return {
+                rx: 0.5 + (p.x - c.x) / width,
+                ry: 0.5 + (p.y - c.y) / height
+            };
+        };
+
+        // 計算第 2 頁各案對應地圖內的標記錨點（同點／重疊或自訂截圖時自動整齊分散排列，避免拉引線交叉）
+        const computeCalloutAnchors = (casesOnSlide, mapMeta, totalWidth, totalHeight) => {
+            const count = casesOnSlide.length;
+            const leftCount = Math.min(3, Math.ceil(count / 2));
+            const rightCount = Math.max(0, count - leftCount);
+            const hasGeo = !!(mapMeta && !mapMeta.isCustomUpload && typeof mapMeta.lat === 'number' && typeof mapMeta.lng === 'number' && mapMeta.zoom);
+
+            // 檢查各案是否有足夠分散的真實座標
+            let projected = casesOnSlide.map(c => {
+                if (!hasGeo || c.caseType === 'SPECIAL' || !c.location?.lat || !c.location?.lng) return null;
+                const r = projectLatLngToRatio(c.location.lat, c.location.lng, mapMeta.lat, mapMeta.lng, mapMeta.zoom, totalWidth || 880, totalHeight || 680);
+                return { rx: Math.max(0.14, Math.min(0.86, r.rx)), ry: Math.max(0.14, Math.min(0.86, r.ry)) };
+            });
+            const validCount = projected.filter(Boolean).length;
+            let isClustered = validCount < count;
+            if (!isClustered && validCount > 1) {
+                let spread = 0;
+                for (let i = 0; i < projected.length; i++) {
+                    for (let j = i + 1; j < projected.length; j++) {
+                        const d = Math.hypot(projected[i].rx - projected[j].rx, projected[i].ry - projected[j].ry);
+                        if (d > spread) spread = d;
+                    }
+                }
+                if (spread < 0.08) isClustered = true;
+            }
+
+            const yPresets = {
+                1: [0.50],
+                2: [0.36, 0.64],
+                3: [0.27, 0.50, 0.73]
+            };
+
+            return casesOnSlide.map((c, idx) => {
+                const isLeft = idx < leftCount;
+                const colIdx = isLeft ? idx : (idx - leftCount);
+                const colTotal = isLeft ? leftCount : rightCount;
+                if (!isClustered && projected[idx]) {
+                    return { rx: projected[idx].rx, ry: projected[idx].ry, isLeft, colIdx, colTotal };
+                }
+                // 同位置或自訂圖片：依序整齊排在中心點兩側，保證拉引線不交叉
+                const baseY = (yPresets[colTotal] || [0.50])[colIdx] ?? 0.50;
+                const baseX = isLeft
+                    ? (colTotal === 3 && colIdx === 1 ? 0.34 : 0.42)
+                    : (colTotal === 3 && colIdx === 1 ? 0.66 : 0.58);
+                return { rx: baseX, ry: baseY, isLeft, colIdx, colTotal };
+            });
+        };
+
+        // 保留既有分組工具（供相容參考）
+        const groupCasesByLocation = (selectedCases) => {
+            const map = new Map();
+            selectedCases.forEach(c => {
+                const dist = c.location?.district || (c.caseType === 'SPECIAL' ? '特殊交辦' : '');
+                const addr = (c.location?.address || (c.caseType === 'SPECIAL' ? '長官交辦事項' : '未填寫地點')).trim();
+                const normKey = `${dist}${addr}`.replace(/\s+/g, '');
+                if (!map.has(normKey)) {
+                    const fb = DISTRICT_COORDS[dist] || DISTRICT_COORDS['桃園區'];
+                    const hasExact = !!(c.location?.lat && c.location?.lng && !c.location?.isFallback);
+                    map.set(normKey, {
+                        key: normKey, district: dist, address: addr,
+                        fullLocation: `${dist}${dist && addr && !addr.startsWith(dist) ? ' ' : ''}${addr}` || '未填寫地點',
+                        lat: c.location?.lat || fb.lat, lng: c.location?.lng || fb.lng,
+                        isFallback: !hasExact, cases: []
+                    });
+                }
+                map.get(normKey).cases.push(c);
+            });
+            return Array.from(map.values());
+        };
+
+        // 動態擷取指定座標與底圖的高解析地圖截圖（支援 CORS 圖磚：osm / nlsc / satellite 與離線備援）
+        const renderLocationMapImage = async (optsOrLat, lngArg, labelArg, isFallbackArg = false) => {
+            const opts = (typeof optsOrLat === 'object' && optsOrLat !== null)
+                ? optsOrLat
+                : { lat: optsOrLat, lng: lngArg, label: labelArg, isFallback: isFallbackArg };
+            const lat = opts.lat ?? 24.9936;
+            const lng = opts.lng ?? 121.3009;
+            const z = opts.zoom ?? 17;
+            const basemap = opts.basemap || 'osm';
+            const label = opts.label || '';
+            const isFallback = !!opts.isFallback;
+            const W = opts.width || 880;
+            const H = opts.height || 680;
+            const showCenterPin = opts.showCenterPin !== false;
+
+            const canvas = document.createElement('canvas');
+            canvas.width = W; canvas.height = H;
+            const ctx = canvas.getContext('2d');
+
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillRect(0, 0, W, H);
+
+            const n = Math.pow(2, z);
+            const xFloat = ((lng + 180) / 360) * n;
+            const latRad = (lat * Math.PI) / 180;
+            const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+            const cx = Math.floor(xFloat), cy = Math.floor(yFloat);
+            const px = (xFloat - cx) * 256, py = (yFloat - cy) * 256;
+
+            const loadTile = (url) => new Promise((resolve) => {
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                const timer = setTimeout(() => resolve(null), 4000);
+                img.onload = () => { clearTimeout(timer); resolve(img); };
+                img.onerror = () => { clearTimeout(timer); resolve(null); };
+                img.src = url;
+            });
+
+            const jobs = [];
+            const rangeX = Math.ceil(W / 512) + 1;
+            const rangeY = Math.ceil(H / 512) + 1;
+            for (let dx = -rangeX; dx <= rangeX; dx++) {
+                for (let dy = -rangeY; dy <= rangeY; dy++) {
+                    const drawX = Math.round(W / 2 - px + dx * 256);
+                    const drawY = Math.round(H / 2 - py + dy * 256);
+                    if (drawX + 256 < 0 || drawX > W || drawY + 256 < 0 || drawY > H) continue;
+                    const tx = cx + dx, ty = cy + dy;
+                    jobs.push((async () => {
+                        let baseImg = null;
+                        if (basemap === 'satellite') {
+                            baseImg = await loadTile(`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${ty}/${tx}`);
+                            if (!baseImg) baseImg = await loadTile(`https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`);
+                        } else if (basemap === 'nlsc') {
+                            baseImg = await loadTile(`https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/${z}/${ty}/${tx}`);
+                            if (!baseImg) baseImg = await loadTile(`https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`);
+                        } else {
+                            baseImg = await loadTile(`https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`);
+                            if (!baseImg) baseImg = await loadTile(`https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/${z}/${ty}/${tx}`);
+                        }
+                        return { baseImg, drawX, drawY };
+                    })());
+                }
+            }
+
+            const tiles = await Promise.all(jobs);
+            let loadedCount = 0;
+            tiles.forEach(({ baseImg, drawX, drawY }) => {
+                if (baseImg) {
+                    try { ctx.drawImage(baseImg, drawX, drawY, 256, 256); loadedCount++; } catch (e) {}
+                }
+            });
+
+            // 離線或圖磚受阻時的清爽道路網格備援圖
+            if (loadedCount === 0) {
+                ctx.fillStyle = '#f8fafc';
+                ctx.fillRect(0, 0, W, H);
+                ctx.strokeStyle = '#e2e8f0';
+                ctx.lineWidth = 1.5;
+                for (let gx = 0; gx <= W; gx += 44) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
+                for (let gy = 0; gy <= H; gy += 44) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
+                ctx.strokeStyle = '#cbd5e1';
+                ctx.lineWidth = 22;
+                ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.stroke();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([12, 10]);
+                ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(W / 2, 0); ctx.lineTo(W / 2, H); ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.fillStyle = '#94a3b8';
+                ctx.font = 'bold 16px "Microsoft JhengHei", sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('（離線示意底圖，您也可直接上傳或貼上 Google 截圖）', W / 2, H / 2 + 64);
+            }
+
+            // 繪製中心主位置光暈與標記
+            if (showCenterPin) {
+                const mx = W / 2, my = H / 2;
+                ctx.beginPath();
+                ctx.arc(mx, my, 28, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(83, 198, 198, 0.28)';
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(83, 198, 198, 0.9)';
+                ctx.lineWidth = 2.5;
+                ctx.stroke();
+
+                ctx.beginPath();
+                ctx.arc(mx, my, 8, 0, Math.PI * 2);
+                ctx.fillStyle = '#53C6C6';
+                ctx.fill();
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = '#FFFFFF';
+                ctx.stroke();
+            }
+
+            // 右上角指北標誌
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
+            ctx.strokeStyle = '#515C62';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.roundRect(W - 54, 14, 40, 40, 8); ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#515C62';
+            ctx.font = 'bold 16px "Microsoft JhengHei", sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('N', W - 34, 40);
+
+            // 左下精簡座標標籤膠囊
+            const coordTxt = `座標：${lat.toFixed(5)}, ${lng.toFixed(5)}${isFallback ? ' (參考定位)' : ''}`;
+            ctx.font = 'bold 14px "Microsoft JhengHei", monospace';
+            const pillW = Math.min(W - 28, ctx.measureText(coordTxt).width + 24);
+            ctx.fillStyle = 'rgba(81, 92, 98, 0.86)';
+            ctx.beginPath(); ctx.roundRect(14, H - 42, pillW, 28, 6); ctx.fill();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.textAlign = 'left';
+            ctx.fillText(coordTxt, 26, H - 23);
+
+            try { return canvas.toDataURL('image/png'); } catch (e) { return null; }
+        };
+
+        // 依桃園市政府（交通工程科）簡報樣板匯出 PowerPoint (.pptx)
+        // 原則 3 頁（預設不包含封面／結尾頁；可透過 includeCover 勾選附加）：
+        // 第 1 頁：篩選案件歷程（過多案件自動增加頁數）
+        // 第 2 頁：同一地點主位置圖（以案 1 為主／優先使用擷取或貼上截圖）＋ 拉引線簡述各案內容
+        // 第 3 頁：各案件目前辦理進度（過多案件自動增加頁數）
+        const exportHistoryPptx = async ({ title, selectedCases, entries, analysis, mapSnapshot, includeCover = false, basemap = 'osm' }) => {
+            if (!window.PptxGenJS) throw new Error('簡報生成模組 (PptxGenJS) 尚未載入完成，請確認網路連線後重試。');
+            const pptx = new window.PptxGenJS();
+            pptx.layout = 'LAYOUT_WIDE'; // 13.333 x 7.5 in
+            pptx.author = '桃園市政府交通局 交通工程科';
+            pptx.title = title;
+            const FONT = 'Microsoft JhengHei';
+
+            const bgDataUrl = renderTaoyuanSlideBgDataUrl();
+            const headerLogoUrl = renderTaoyuanHeaderLogoDataUrl();
+            let slideNum = 0;
+
+            // ------------------------------------------------------------------------
+            // （選配）封面頁 — 仿樣板第 1 頁
+            // ------------------------------------------------------------------------
+            if (includeCover) {
+                const cover = pptx.addSlide();
+                cover.background = { color: TY_THEME.teal };
+                const coverLogoUrl = renderTaoyuanCoverLogoDataUrl();
+                if (coverLogoUrl) {
+                    cover.addImage({ data: coverLogoUrl, x: 0.95, y: 1.05, w: 5.2, h: 5.2 });
+                }
+                cover.addText(title || '案件歷程彙整簡報', {
+                    x: 6.45, y: 2.05, w: 6.2, h: 2.1,
+                    fontSize: 38, bold: true, color: TY_THEME.white, fontFace: FONT, valign: 'middle', lineSpacingMultiple: 1.2
+                });
+                cover.addText('交通工程科', {
+                    x: 6.5, y: 4.35, w: 5.8, h: 0.7,
+                    fontSize: 28, bold: true, color: TY_THEME.white, fontFace: FONT, align: 'right', underline: { style: 'sng', color: TY_THEME.white }
+                });
+                cover.addText(`彙整期間：${analysis.dateRange || '-'}  ｜  製表日：${getLocalISODate()}`, {
+                    x: 6.5, y: 5.25, w: 5.8, h: 0.4,
+                    fontSize: 13, color: 'E6F9F9', fontFace: FONT, align: 'right'
+                });
+            }
+
+            // ------------------------------------------------------------------------
+            // 第一頁：篩選案件歷程（過多案件則自動增加頁數）
+            // ------------------------------------------------------------------------
+            const PER_TIMELINE = 5;
+            const totalTimelinePages = Math.max(1, Math.ceil(entries.length / PER_TIMELINE));
+            for (let p = 0; p < totalTimelinePages; p++) {
+                slideNum++;
+                const slice = entries.slice(p * PER_TIMELINE, (p + 1) * PER_TIMELINE);
+                const s1 = pptx.addSlide();
+                const pageTag = totalTimelinePages > 1 ? ` (${p + 1}/${totalTimelinePages})` : '';
+                applyTaoyuanChrome(s1, {
+                    pptx,
+                    slideTitle: `一、案件歷程總表${pageTag}`,
+                    pageNo: slideNum,
+                    bgDataUrl, headerLogoUrl,
+                    footerLabel: `${title}｜期間：${analysis.dateRange || '-'}`
+                });
+
+                const rows = [
+                    [
+                        { text: '申請 / 會勘時間', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 11 } },
+                        { text: '地點與申請人', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 11 } },
+                        { text: '陳情 / 申請內容', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 11 } },
+                        { text: '會勘決議事項', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 11 } },
+                        { text: '派工 / 完工', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 11 } }
+                    ],
+                    ...slice.map((en, ri) => {
+                        const bg = ri % 2 === 0 ? TY_THEME.white : TY_THEME.tableStripe;
+                        const timeTxt = `申請：${en.receiveDate}\n會勘：${en.surveyDateDisplay}\n[${en.categoryLabel}｜${en.stageName}]`;
+                        const locTxt = `${en.district} ${en.address}\n${en.petitioner ? `申請人：${en.petitioner}` : (en.hostUnit ? `主政：${en.hostUnit}` : '')}`;
+                        const workTxt = `派工：${en.dispatchDate || (en.noDispatchRequired ? '免派工' : '-')}\n完工：${en.completionDate || '-'}`;
+                        return [
+                            { text: timeTxt, options: { fill: { color: bg }, align: 'center', fontSize: 9.5, bold: true, color: TY_THEME.slate } },
+                            { text: locTxt.trim(), options: { fill: { color: bg }, fontSize: 9.5, color: TY_THEME.text } },
+                            { text: (en.content || '（無陳情內容）').slice(0, 90), options: { fill: { color: bg }, fontSize: 9.5, color: TY_THEME.text } },
+                            { text: (en.resolution || '（尚未填寫決議）').slice(0, 125), options: { fill: { color: bg }, fontSize: 9.5, color: TY_THEME.text, bold: !!en.resolution } },
+                            { text: workTxt, options: { fill: { color: bg }, align: 'center', fontSize: 9.5, color: en.completionDate ? TY_THEME.green : TY_THEME.muted, bold: !!en.completionDate } }
+                        ];
+                    })
+                ];
+                s1.addTable(rows, {
+                    x: 0.42, y: 0.98, w: 12.49,
+                    colW: [2.05, 2.35, 2.75, 3.64, 1.70],
+                    rowH: [0.48, ...slice.map(() => 1.04)],
+                    fontFace: FONT,
+                    border: [{ type: 'solid', color: TY_THEME.slate, pt: 1 }, { type: 'none' }, { type: 'solid', color: TY_THEME.border, pt: 0.75 }, { type: 'none' }],
+                    valign: 'middle'
+                });
+            }
+
+            // ------------------------------------------------------------------------
+            // 第二頁：同一地點主位置圖（以案 1 為主）＋ 折線拉引線簡述各案內容
+            // ------------------------------------------------------------------------
+            const primaryLoc = getPrimaryLocationFromCases(selectedCases);
+            let mapDataUrl = mapSnapshot?.dataUrl || null;
+            let mapMeta = mapSnapshot?.dataUrl
+                ? {
+                    lat: mapSnapshot.lat ?? primaryLoc.lat,
+                    lng: mapSnapshot.lng ?? primaryLoc.lng,
+                    zoom: mapSnapshot.zoom ?? 17,
+                    isCustomUpload: !!mapSnapshot.isCustomUpload,
+                    label: mapSnapshot.label || primaryLoc.fullLocation,
+                    isFallback: !!mapSnapshot.isFallback
+                }
+                : {
+                    lat: primaryLoc.lat,
+                    lng: primaryLoc.lng,
+                    zoom: 17,
+                    isCustomUpload: false,
+                    label: primaryLoc.fullLocation,
+                    isFallback: primaryLoc.isFallback
+                };
+
+            if (!mapDataUrl) {
+                mapDataUrl = await renderLocationMapImage({
+                    lat: mapMeta.lat,
+                    lng: mapMeta.lng,
+                    zoom: mapMeta.zoom,
+                    basemap,
+                    label: mapMeta.label,
+                    isFallback: mapMeta.isFallback,
+                    width: 880,
+                    height: 680,
+                    showCenterPin: true
+                });
+            }
+
+            const PER_CALLOUT = 6;
+            const totalMapPages = Math.max(1, Math.ceil(selectedCases.length / PER_CALLOUT));
+            const mapBox = { x: 3.65, y: 1.40, w: 6.03, h: 4.95 };
+
+            for (let mp = 0; mp < totalMapPages; mp++) {
+                slideNum++;
+                const sliceCases = selectedCases.slice(mp * PER_CALLOUT, (mp + 1) * PER_CALLOUT);
+                const s2 = pptx.addSlide();
+                const pageTag = totalMapPages > 1 ? ` (${mp + 1}/${totalMapPages})` : '';
+                applyTaoyuanChrome(s2, {
+                    pptx,
+                    slideTitle: `二、案件位置與各案內容簡述${pageTag}`,
+                    pageNo: slideNum,
+                    bgDataUrl, headerLogoUrl,
+                    footerLabel: `${title}｜主位置基準：${primaryLoc.fullLocation}`
+                });
+
+                // 中央深鐵灰地點標題膠囊（仿樣板第 4 頁）
+                s2.addShape(pptx.ShapeType.roundRect, {
+                    x: mapBox.x, y: 0.88, w: mapBox.w, h: 0.44,
+                    fill: { color: TY_THEME.slate }, line: { type: 'none' }, rectRadius: 0.1
+                });
+                s2.addText(`📍 ${primaryLoc.fullLocation}`, {
+                    x: mapBox.x + 0.15, y: 0.88, w: mapBox.w - 0.3, h: 0.44,
+                    fontSize: 13.5, bold: true, color: TY_THEME.white, align: 'center', fontFace: FONT, valign: 'middle'
+                });
+
+                // 中央位置圖（虛線邊框仿樣板第 4 頁）
+                s2.addShape(pptx.ShapeType.rect, {
+                    x: mapBox.x - 0.04, y: mapBox.y - 0.04, w: mapBox.w + 0.08, h: mapBox.h + 0.08,
+                    fill: { color: TY_THEME.white },
+                    line: { color: TY_THEME.slate, width: 1.5, dashType: 'dash' }
+                });
+                if (mapDataUrl) {
+                    s2.addImage({
+                        data: mapDataUrl,
+                        x: mapBox.x, y: mapBox.y, w: mapBox.w, h: mapBox.h,
+                        sizing: { type: 'contain', w: mapBox.w, h: mapBox.h }
+                    });
+                }
+
+                // 地圖底部精簡基準說明條（仿樣板第 4 頁下方白框黑邊標籤）
+                s2.addShape(pptx.ShapeType.roundRect, {
+                    x: mapBox.x, y: 6.46, w: mapBox.w, h: 0.38,
+                    fill: { color: TY_THEME.white },
+                    line: { color: TY_THEME.text, width: 1.2 }, rectRadius: 0.08
+                });
+                const srcTag = mapSnapshot?.isCustomUpload ? '自訂位置截圖' : mapSnapshot?.dataUrl ? '已鎖定地圖截圖' : '案1自動定位圖';
+                s2.addText(
+                    `位置圖基準：案${primaryLoc.sourceIndex + 1}（${srcTag}）  ｜  座標：${mapMeta.lat.toFixed(5)}, ${mapMeta.lng.toFixed(5)}  ｜  本頁 ${sliceCases.length} 案`,
+                    { x: mapBox.x + 0.1, y: 6.46, w: mapBox.w - 0.2, h: 0.38, fontSize: 9.5, bold: true, color: TY_THEME.text, align: 'center', fontFace: FONT, valign: 'middle' }
+                );
+
+                // 計算各案在地圖上的目標點位置
+                const anchors = computeCalloutAnchors(sliceCases, mapMeta, 880, 680);
+                const leftCount = Math.min(3, Math.ceil(sliceCases.length / 2));
+                const rightCount = Math.max(0, sliceCases.length - leftCount);
+
+                const getCardTopY = (colIdx, colTotal) => {
+                    const cardH = 1.62;
+                    if (colTotal === 1) return mapBox.y + (mapBox.h - cardH) / 2;
+                    if (colTotal === 2) return mapBox.y + (colIdx === 0 ? 0.55 : mapBox.h - cardH - 0.55);
+                    return mapBox.y + 0.04 + colIdx * ((mapBox.h - cardH - 0.08) / 2);
+                };
+
+                sliceCases.forEach((c, idx) => {
+                    const caseNo = mp * PER_CALLOUT + idx + 1;
+                    const anc = anchors[idx];
+                    const isLeft = anc.isLeft;
+                    const cardW = 3.04;
+                    const cardH = 1.62;
+                    const cardX = isLeft ? 0.24 : 10.05;
+                    const cardY = getCardTopY(anc.colIdx, anc.colTotal);
+                    const dotX = mapBox.x + anc.rx * mapBox.w;
+                    const dotY = mapBox.y + anc.ry * mapBox.h;
+
+                    // 取得該案摘要（取最新或首筆資料）
+                    const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : null;
+                    const firstSt = stList ? stList[0] : null;
+                    const lastSt = stList ? stList[stList.length - 1] : null;
+                    const e = { ...(c.extData || {}), ...(lastSt?.extData || {}) };
+                    const cat = lastSt?.category || c.category;
+                    const catLabel = cat === 'OTHER' ? (e.customCategory || '其他') : (CATEGORIES[cat]?.label || cat);
+                    const dateTxt = (e.surveyDate || e.replyDate || e.assignDate || e.receiveDate || c.createdAt || '').substring(0, 10) || '-';
+                    const petTxt = c.petitioner?.name || firstSt?.petitionerName || e.hostUnit || '';
+                    const reqTxt = (c.content || firstSt?.content || '（無陳情內容）').replace(/\s+/g, ' ').trim().slice(0, 56);
+                    const resTxt = (e.surveyResolution || e.replyContent || e.handlingStatus || '').replace(/\s+/g, ' ').trim().slice(0, 56);
+
+                    // 卡片外框（仿樣板第 2、5 頁白底暖棕細框）
+                    s2.addShape(pptx.ShapeType.rect, {
+                        x: cardX, y: cardY + 0.14, w: cardW, h: cardH - 0.14,
+                        fill: { color: TY_THEME.white },
+                        line: { color: TY_THEME.brown, width: 1.25 }
+                    });
+                    // 卡片頂部圓角標頭膠囊（暖棕；已結案改深鐵灰區分）
+                    const pillCol = c.status === 'CLOSED' ? TY_THEME.slate : TY_THEME.brown;
+                    s2.addShape(pptx.ShapeType.roundRect, {
+                        x: cardX + 0.1, y: cardY, w: cardW - 0.2, h: 0.34,
+                        fill: { color: pillCol }, line: { type: 'none' }, rectRadius: 0.12
+                    });
+                    s2.addText(`案${caseNo}｜${dateTxt}｜${catLabel}`, {
+                        x: cardX + 0.16, y: cardY, w: cardW - 0.32, h: 0.34,
+                        fontSize: 9.5, bold: true, color: TY_THEME.white, fontFace: FONT, valign: 'middle'
+                    });
+
+                    // 卡片內文
+                    const bodyParts = [];
+                    if (petTxt) bodyParts.push(`申請：${petTxt}`);
+                    bodyParts.push(`內容：${reqTxt}`);
+                    bodyParts.push(`決議：${resTxt || '（尚未填寫決議）'}`);
+                    s2.addText(bodyParts.join('\n'), {
+                        x: cardX + 0.12, y: cardY + 0.38, w: cardW - 0.24, h: cardH - 0.46,
+                        fontSize: 8.8, color: TY_THEME.text, fontFace: FONT, valign: 'top', lineSpacingMultiple: 1.18
+                    });
+
+                    // 藍綠折線拉引線（仿樣板第 3 頁：卡片內側水平延伸 → 轉折斜線連向地圖編號圓點）
+                    const startX = isLeft ? (cardX + cardW) : cardX;
+                    const startY = cardY + cardH * 0.56;
+                    const elbowX = isLeft ? (mapBox.x - 0.16) : (mapBox.x + mapBox.w + 0.16);
+                    addLeaderLine(s2, pptx, startX, startY, elbowX, startY, TY_THEME.teal, 2.2);
+                    addLeaderLine(s2, pptx, elbowX, startY, dotX, dotY, TY_THEME.teal, 2.2);
+
+                    // 地圖上對應的編號圓點
+                    const dotSize = 0.28;
+                    s2.addShape(pptx.ShapeType.ellipse, {
+                        x: dotX - dotSize / 2, y: dotY - dotSize / 2, w: dotSize, h: dotSize,
+                        fill: { color: c.status === 'CLOSED' ? TY_THEME.slate : 'E11D48' },
+                        line: { color: TY_THEME.white, width: 1.8 }
+                    });
+                    s2.addText(String(caseNo), {
+                        x: dotX - dotSize / 2, y: dotY - dotSize / 2, w: dotSize, h: dotSize,
+                        fontSize: 8.5, bold: true, color: TY_THEME.white, align: 'center', valign: 'middle', fontFace: FONT
+                    });
+                });
+            }
+
+            // ------------------------------------------------------------------------
+            // 第三頁：各案件目前辦理進度（過多案件則自動增加頁數）
+            // ------------------------------------------------------------------------
+            const today = new Date(); today.setHours(0, 0, 0, 0);
+            const todayTime = today.getTime();
+            const PER_PROG = 6;
+            const totalProgPages = Math.max(1, Math.ceil(selectedCases.length / PER_PROG));
+            const pendingCount = selectedCases.filter(c => c.status !== 'CLOSED' && c.status !== 'MERGED').length;
+
+            for (let p = 0; p < totalProgPages; p++) {
+                slideNum++;
+                const slice = selectedCases.slice(p * PER_PROG, (p + 1) * PER_PROG);
+                const s3 = pptx.addSlide();
+                const pageTag = totalProgPages > 1 ? ` (${p + 1}/${totalProgPages})` : '';
+                applyTaoyuanChrome(s3, {
+                    pptx,
+                    slideTitle: `三、各案件目前辦理進度${pageTag}`,
+                    pageNo: slideNum,
+                    bgDataUrl, headerLogoUrl,
+                    footerLabel: `${title}｜辦理進度追蹤`
+                });
+
+                // 頂部 4 張 KPI 指標卡（仿樣板第 4 頁：深鐵灰標頭 + 米白內容底）
+                const kpis = [
+                    ['彙整案件總數', `${analysis.totalCases} 件`, TY_THEME.slate],
+                    ['辦理中案件', `${pendingCount} 件`, TY_THEME.amber],
+                    ['已派工節點', `${analysis.dispatchedEvents} 筆`, TY_THEME.tealDark],
+                    ['已結案 (結案率)', `${analysis.closedCases} 件 (${analysis.closeRate}%)`, TY_THEME.green]
+                ];
+                kpis.forEach(([lbl, val, col], idx) => {
+                    const x = 0.42 + idx * 3.17;
+                    const w = 2.98;
+                    s3.addShape(pptx.ShapeType.rect, { x, y: 0.94, w, h: 0.36, fill: { color: TY_THEME.slate }, line: { type: 'none' } });
+                    s3.addText(lbl, { x, y: 0.94, w, h: 0.36, fontSize: 11, bold: true, color: TY_THEME.white, align: 'center', valign: 'middle', fontFace: FONT });
+                    s3.addShape(pptx.ShapeType.rect, { x, y: 1.30, w, h: 0.62, fill: { color: TY_THEME.cream }, line: { color: TY_THEME.border, pt: 0.75 } });
+                    s3.addText(val, { x, y: 1.30, w, h: 0.62, fontSize: 18, bold: true, color: col, align: 'center', valign: 'middle', fontFace: FONT });
+                });
+
+                const progRows = [
+                    [
+                        { text: '案號 / 地點與類別', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 10.5 } },
+                        { text: '承辦人', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 10.5 } },
+                        { text: '目前狀態', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 10.5 } },
+                        { text: '派工時間', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 10.5 } },
+                        { text: '完工 / 結案期限', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 10.5 } },
+                        { text: '最新辦理進度與備註', options: { bold: true, color: TY_THEME.white, fill: { color: TY_THEME.slate }, align: 'center', fontSize: 10.5 } }
+                    ],
+                    ...slice.map((c, ri) => {
+                        const caseNo = p * PER_PROG + ri + 1;
+                        const bg = ri % 2 === 0 ? TY_THEME.white : TY_THEME.tableStripe;
+                        const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : null;
+                        const latestStage = stList ? stList[stList.length - 1] : null;
+                        const e = { ...(c.extData || {}), ...(latestStage?.extData || {}) };
+                        const catLabel = CATEGORIES[latestStage?.category || c.category]?.label || c.category;
+                        const dlInfo = getDeadlineInfo(c, todayTime);
+                        const statusStr = c.status === 'CLOSED' ? '已結案' : c.status === 'MERGED' ? '已併案' : dlInfo.status === 'OVERDUE' ? '辦理中 (已逾期)' : dlInfo.status === 'WARNING' ? `辦理中 (剩${dlInfo.daysLeft}天)` : '辦理中';
+                        const statusCol = c.status === 'CLOSED' ? TY_THEME.green : c.status === 'MERGED' ? TY_THEME.muted : dlInfo.status === 'OVERDUE' ? TY_THEME.rose : TY_THEME.amber;
+                        const locStr = `案${caseNo}｜${c.location?.district || ''} ${c.location?.address || c.content?.slice(0, 18) || '-'}\n[${catLabel}${stList && stList.length > 1 ? `・共${stList.length}階段` : ''}]`;
+                        const compStr = `${e.completionDate ? `完工：${e.completionDate}` : '尚未完工'}${c.status !== 'CLOSED' && e.completionDeadline ? `\n期限：${e.completionDeadline}` : ''}`;
+                        const lastHist = (c.history || []).slice(-1)[0]?.content || '';
+                        const progNote = [e.note ? `備註：${e.note}` : '', e.surveyResolution ? `決議：${e.surveyResolution}` : (e.replyContent || lastHist)].filter(Boolean).join('\n').slice(0, 105) || '-';
+                        return [
+                            { text: locStr.trim(), options: { fill: { color: bg }, fontSize: 9.5, bold: true, color: TY_THEME.text } },
+                            { text: e.assignee || '未指派', options: { fill: { color: bg }, align: 'center', fontSize: 9.5, color: TY_THEME.text } },
+                            { text: statusStr, options: { fill: { color: bg }, align: 'center', fontSize: 9.5, bold: true, color: statusCol } },
+                            { text: e.dispatchDate || (e.noDispatchRequired ? '免派工' : '未派工'), options: { fill: { color: bg }, align: 'center', fontSize: 9.5, color: e.dispatchDate ? TY_THEME.text : TY_THEME.muted } },
+                            { text: compStr, options: { fill: { color: bg }, align: 'center', fontSize: 9, color: e.completionDate ? TY_THEME.green : TY_THEME.text } },
+                            { text: progNote, options: { fill: { color: bg }, fontSize: 9.5, color: TY_THEME.text } }
+                        ];
+                    })
+                ];
+                s3.addTable(progRows, {
+                    x: 0.42, y: 2.12, w: 12.49,
+                    colW: [2.60, 1.15, 1.50, 1.35, 1.75, 4.14],
+                    rowH: [0.44, ...slice.map(() => 0.70)],
+                    fontFace: FONT,
+                    border: [{ type: 'solid', color: TY_THEME.slate, pt: 1 }, { type: 'none' }, { type: 'solid', color: TY_THEME.border, pt: 0.75 }, { type: 'none' }],
+                    valign: 'middle'
+                });
+            }
+
+            // ------------------------------------------------------------------------
+            // （選配）結尾頁 — 仿樣板第 7 頁
+            // ------------------------------------------------------------------------
+            if (includeCover) {
+                slideNum++;
+                const endSlide = pptx.addSlide();
+                endSlide.background = bgDataUrl ? { data: bgDataUrl } : { color: TY_THEME.white };
+                endSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.333, h: 0.72, fill: { color: TY_THEME.teal }, line: { type: 'none' } });
+                if (headerLogoUrl) endSlide.addImage({ data: headerLogoUrl, x: 0.14, y: 0.08, w: 0.56, h: 0.56 });
+                endSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 6.96, w: 13.333, h: 0.54, fill: { color: TY_THEME.teal }, line: { type: 'none' } });
+                endSlide.addText(String(slideNum), { x: 11.8, y: 7.06, w: 1.15, h: 0.34, fontSize: 12, bold: true, color: TY_THEME.slate, align: 'right', fontFace: FONT, valign: 'middle' });
+                endSlide.addText('感謝聆聽', { x: 0, y: 2.8, w: 13.333, h: 1.4, fontSize: 60, bold: true, color: TY_THEME.teal, align: 'center', valign: 'middle', fontFace: FONT });
+            }
+
+            await pptx.writeFile({ fileName: `${title.replace(/[\\/:*?"<>|]/g, '_')}_桃園簡報_${getLocalISODate()}.pptx` });
+        };
+
+        // ============================================================================
         // 3. 精簡共用 UI 元件 (Icon, Modal, Badge, Field)
         // ============================================================================
         const ICON_PATHS = {
@@ -303,7 +1454,10 @@
             right: '<polyline points="9 18 15 12 9 6"/>',
             cloud: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
             palette: '<circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
-            sparkles: '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>'
+            sparkles: '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>',
+            history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+            slides: '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
+            copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'
         };
         const Icon = ({ name, size = 18 }) => (
             <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" dangerouslySetInnerHTML={{ __html: ICON_PATHS[name] || '' }} />
@@ -825,7 +1979,6 @@
             }, [searchState]);
             const hasAnySearch = advActiveCount > 0 || (searchState.keyword && searchState.keyword.trim() !== '');
 
-            // 使用防抖後的搜尋條件 + 預建索引進行極速篩選
             const filteredItems = useMemo(() => {
                 const kw = (debouncedSearch.keyword || '').trim().toLowerCase();
                 const cat = debouncedSearch.category || '';
@@ -865,7 +2018,6 @@
                 });
             }, [preparedCases, activeTab, subTab, debouncedSearch]);
 
-            // 分頁計算（僅渲染目前頁面的 30/50/100 筆資料，大幅降低 DOM 節點數量）
             const totalItems = filteredItems.length;
             const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(totalItems / pageSize));
             const safePage = Math.min(page, totalPages);
@@ -887,7 +2039,6 @@
 
             return (
                 <div className="h-full flex flex-col animate-fade-in">
-                    {/* 頂部狀態分頁 */}
                     <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                         <div className="flex flex-wrap p-1.5 bg-white shadow-soft rounded-2xl w-fit">
                             {config.tabs.map(t => (
@@ -910,7 +2061,6 @@
                         <div className="flex-1 min-h-0"><CalendarView cases={cases} onSelectCase={onSelectCase} /></div>
                     ) : (
                         <>
-                            {/* 快速搜尋列 + 詳細搜尋開關 */}
                             <div className="mb-4 space-y-3">
                                 <div className="flex flex-col sm:flex-row gap-2.5">
                                     <div className="relative flex-1">
@@ -930,7 +2080,6 @@
                                     </div>
                                 </div>
 
-                                {/* 展開之詳細搜尋面板 */}
                                 {showAdvSearch && (
                                     <div className="bg-white p-5 rounded-3xl shadow-soft border border-indigo-100 animate-fade-in space-y-4">
                                         <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-2.5">
@@ -981,7 +2130,6 @@
                                 )}
                             </div>
 
-                            {/* 依螢幕寬度只渲染桌面表格或手機卡片，避免 DOM 數量翻倍 */}
                             {!isMobile ? (
                                 <div ref={listScrollRef} className="flex-1 overflow-y-auto bg-white rounded-3xl shadow-soft">
                                     <table className="w-full text-sm text-left">
@@ -1042,7 +2190,6 @@
                                 </div>
                             )}
 
-                            {/* 底部高效分頁控制列 */}
                             {totalItems > 0 && (
                                 <div className="mt-3 flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-2.5 rounded-2xl shadow-soft border border-slate-100 text-xs font-bold text-slate-600 shrink-0">
                                     <div className="flex items-center gap-2">
@@ -1286,7 +2433,6 @@
             return (
                 <div className="h-full flex flex-col xl:flex-row gap-6 overflow-hidden animate-fade-in pb-20 md:pb-0">
                     <Modal {...modal} />
-                    {/* 左欄：定位、階段總覽、基本資訊、內容、併案 */}
                     <div className="w-full xl:w-5/12 flex flex-col gap-5 overflow-y-auto pr-1 text-sm">
                         <div className="bg-white p-6 md:p-7 rounded-3xl shadow-soft border border-slate-100 space-y-5">
                             <div className="flex justify-between items-center">
@@ -1329,7 +2475,6 @@
                                 </div>
                             )}
 
-                            {/* 各階段內容閱覽與切換 */}
                             <div className="bg-indigo-50/40 p-4 rounded-3xl border border-indigo-100 space-y-3">
                                 <div className="flex flex-wrap justify-between items-center gap-2">
                                     <span className="text-xs font-black text-primary flex items-center gap-1.5"><Icon name="list" size={14}/> 各階段內容閱覽 ({stages.length} 階段)</span>
@@ -1372,7 +2517,6 @@
                                 })}
                             </div>
 
-                            {/* 基本資訊卡片 */}
                             <div className="bg-slate-50/70 p-5 rounded-3xl border border-slate-100 group">
                                 <div className="flex justify-between items-center mb-3">
                                     <span className="text-xs font-bold text-slate-400">{curStage.name} — 基本資訊 {safeIdx > 0 && '(選填)'}</span>
@@ -1406,7 +2550,6 @@
                                 )}
                             </div>
 
-                            {/* 內容卡片 (A1事故隱藏) */}
                             {!isA1 && (
                                 <div className="bg-slate-50/70 p-5 rounded-3xl border border-slate-100">
                                     <div className="flex justify-between items-center mb-2">
@@ -1425,7 +2568,6 @@
                                 </div>
                             )}
 
-                            {/* 子案件列表 */}
                             {childCases.length > 0 && (
                                 <div className="bg-blue-50/50 border border-blue-100 rounded-3xl p-4 space-y-2">
                                     <h4 className="text-xs font-bold text-blue-700">併入此案的子案件 ({childCases.length})</h4>
@@ -1452,7 +2594,6 @@
                         )}
                     </div>
 
-                    {/* 右欄：案件處理進度 + 系統歷程 */}
                     <div className="w-full xl:w-7/12 flex flex-col gap-5 overflow-y-auto pr-1">
                         <div className="bg-white p-6 md:p-8 rounded-3xl shadow-soft border border-slate-100">
                             <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
@@ -1463,7 +2604,6 @@
                                 {!isClosed && <button onClick={addNextStage} className="px-3.5 py-2 bg-indigo-50 text-primary border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1"><Icon name="plus" size={14}/> 開設下一階段</button>}
                             </div>
 
-                            {/* 第二階段(含以上)獨立案件類別切換 */}
                             {safeIdx > 0 && (
                                 <div className="mb-5 p-4 rounded-2xl bg-indigo-50/60 border border-indigo-100 flex flex-col sm:flex-row gap-3">
                                     <Field label="本階段案件類別（更改後左右欄位即時連動切換）" className="flex-1" labelClass="text-xs font-black text-primary">
@@ -1565,17 +2705,799 @@
         };
 
         // ============================================================================
+        // 8B. 歷程彙整與簡報系統元件 (PrimaryMapSnapshotCard + HistoryReportView)
+        // ============================================================================
+        const PrimaryMapSnapshotCard = ({ selectedCases, primaryLoc, basemap, onBasemapChange, mapSnapshot, onSetMapSnapshot, onMakePrimary, onSelectCase, onNotify }) => {
+            const mapDivRef = useRef(null);
+            const mapInstRef = useRef(null);
+            const tileLayerRef = useRef(null);
+            const overlayLayerRef = useRef(null);
+            const markerGroupRef = useRef(null);
+            const uploadRef = useRef(null);
+            const [capturing, setCapturing] = useState(false);
+            const [previewPage, setPreviewPage] = useState(0);
+
+            const totalMapPages = Math.max(1, Math.ceil(selectedCases.length / 6));
+            const safeMapPage = Math.min(previewPage, totalMapPages - 1);
+            const sliceCases = useMemo(() => selectedCases.slice(safeMapPage * 6, (safeMapPage + 1) * 6), [selectedCases, safeMapPage]);
+
+            // 初始化互動 Leaflet 地圖（採用 CORS 友善底圖）
+            useEffect(() => {
+                if (!mapDivRef.current) return;
+                if (!mapInstRef.current) {
+                    const map = L.map(mapDivRef.current).setView([primaryLoc.lat, primaryLoc.lng], 17);
+                    mapInstRef.current = map;
+                    markerGroupRef.current = L.layerGroup().addTo(map);
+                    setTimeout(() => map.invalidateSize(), 200);
+                } else {
+                    mapInstRef.current.setView([primaryLoc.lat, primaryLoc.lng], mapInstRef.current.getZoom() || 17);
+                }
+            }, [primaryLoc.lat, primaryLoc.lng, primaryLoc.sourceCase?.id]);
+
+            // 切換底圖圖層
+            useEffect(() => {
+                const map = mapInstRef.current;
+                if (!map) return;
+                if (tileLayerRef.current) { map.removeLayer(tileLayerRef.current); tileLayerRef.current = null; }
+                if (overlayLayerRef.current) { map.removeLayer(overlayLayerRef.current); overlayLayerRef.current = null; }
+                if (basemap === 'satellite') {
+                    tileLayerRef.current = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', { maxZoom: 19, crossOrigin: true }).addTo(map);
+                } else if (basemap === 'nlsc') {
+                    tileLayerRef.current = L.tileLayer('https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}', { maxZoom: 19, crossOrigin: true }).addTo(map);
+                } else {
+                    tileLayerRef.current = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: true }).addTo(map);
+                }
+            }, [basemap]);
+
+            // 在地圖上繪製各已選案件編號圓點
+            useEffect(() => {
+                const grp = markerGroupRef.current;
+                if (!grp) return;
+                grp.clearLayers();
+                selectedCases.forEach((c, idx) => {
+                    const isPrimary = idx === 0;
+                    const fb = DISTRICT_COORDS[c.location?.district] || DISTRICT_COORDS['桃園區'];
+                    const lat = c.location?.lat || fb.lat;
+                    const lng = c.location?.lng || fb.lng;
+                    const color = isPrimary ? '#53C6C6' : (c.status === 'CLOSED' ? '#515C62' : '#E11D48');
+                    const mk = L.marker([lat, lng], {
+                        icon: L.divIcon({
+                            html: `<div style="width:${isPrimary ? 28 : 22}px;height:${isPrimary ? 28 : 22}px;background:${color};color:#fff;font-weight:900;font-size:${isPrimary ? 12 : 10}px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:2.5px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.35);">${idx + 1}</div>`,
+                            className: '',
+                            iconSize: [isPrimary ? 28 : 22, isPrimary ? 28 : 22],
+                            iconAnchor: [isPrimary ? 14 : 11, isPrimary ? 14 : 11]
+                        })
+                    });
+                    mk.bindTooltip(`案${idx + 1}${isPrimary ? ' (位置圖基準)' : ''}：${c.location?.address || c.content?.slice(0, 16) || ''}`, { direction: 'top' });
+                    grp.addLayer(mk);
+                });
+            }, [selectedCases]);
+
+            // 支援在分頁內直接 Ctrl+V 貼上截圖
+            useEffect(() => {
+                const onPaste = (e) => {
+                    for (const it of (e.clipboardData?.items || [])) {
+                        if (it.type.startsWith('image/')) {
+                            const blob = it.getAsFile();
+                            if (!blob) continue;
+                            const r = new FileReader();
+                            r.onload = (ev) => {
+                                onSetMapSnapshot({
+                                    dataUrl: ev.target.result,
+                                    lat: primaryLoc.lat,
+                                    lng: primaryLoc.lng,
+                                    zoom: 17,
+                                    isCustomUpload: true,
+                                    label: primaryLoc.fullLocation,
+                                    capturedAt: new Date().toLocaleTimeString('zh-TW', { hour12: false })
+                                });
+                                onNotify('已貼上位置圖', '已將剪貼簿圖片匯入為第 2 頁位置圖，右下方預覽已同步更新！');
+                            };
+                            r.readAsDataURL(blob);
+                            e.preventDefault();
+                            break;
+                        }
+                    }
+                };
+                window.addEventListener('paste', onPaste);
+                return () => window.removeEventListener('paste', onPaste);
+            }, [primaryLoc.lat, primaryLoc.lng, primaryLoc.fullLocation, onSetMapSnapshot, onNotify]);
+
+            const handleCaptureMap = async () => {
+                const map = mapInstRef.current;
+                const center = map ? map.getCenter() : { lat: primaryLoc.lat, lng: primaryLoc.lng };
+                const zoom = map ? map.getZoom() : 17;
+                setCapturing(true);
+                try {
+                    const dataUrl = await renderLocationMapImage({
+                        lat: center.lat,
+                        lng: center.lng,
+                        zoom,
+                        basemap,
+                        label: primaryLoc.fullLocation,
+                        isFallback: primaryLoc.isFallback,
+                        width: 880,
+                        height: 680,
+                        showCenterPin: true
+                    });
+                    if (dataUrl) {
+                        onSetMapSnapshot({
+                            dataUrl,
+                            lat: center.lat,
+                            lng: center.lng,
+                            zoom,
+                            isCustomUpload: false,
+                            label: primaryLoc.fullLocation,
+                            isFallback: primaryLoc.isFallback,
+                            capturedAt: new Date().toLocaleTimeString('zh-TW', { hour12: false })
+                        });
+                    }
+                } finally { setCapturing(false); }
+            };
+
+            const handleUploadImage = (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const r = new FileReader();
+                r.onload = (ev) => {
+                    onSetMapSnapshot({
+                        dataUrl: ev.target.result,
+                        lat: primaryLoc.lat,
+                        lng: primaryLoc.lng,
+                        zoom: 17,
+                        isCustomUpload: true,
+                        label: primaryLoc.fullLocation,
+                        capturedAt: new Date().toLocaleTimeString('zh-TW', { hour12: false })
+                    });
+                };
+                r.readAsDataURL(file);
+                e.target.value = null;
+            };
+
+            // 預覽版面比例（與 PPTX exportHistoryPptx 相同比例，13.333 × 7.5）
+            const W_IN = 13.333, H_IN = 7.5;
+            const pxX = (v) => `${(v / W_IN) * 100}%`;
+            const pxY = (v) => `${(v / H_IN) * 100}%`;
+            const mapBox = { x: 3.65, y: 1.40, w: 6.03, h: 4.95 };
+            const mapMeta = mapSnapshot?.dataUrl
+                ? { lat: mapSnapshot.lat ?? primaryLoc.lat, lng: mapSnapshot.lng ?? primaryLoc.lng, zoom: mapSnapshot.zoom ?? 17, isCustomUpload: !!mapSnapshot.isCustomUpload }
+                : { lat: primaryLoc.lat, lng: primaryLoc.lng, zoom: 17, isCustomUpload: false };
+            const anchors = useMemo(() => computeCalloutAnchors(sliceCases, mapMeta, 880, 680), [sliceCases, mapMeta.lat, mapMeta.lng, mapMeta.zoom, mapMeta.isCustomUpload]);
+            const getCardTopY = (colIdx, colTotal) => {
+                const cardH = 1.62;
+                if (colTotal === 1) return mapBox.y + (mapBox.h - cardH) / 2;
+                if (colTotal === 2) return mapBox.y + (colIdx === 0 ? 0.55 : mapBox.h - cardH - 0.55);
+                return mapBox.y + 0.04 + colIdx * ((mapBox.h - cardH - 0.08) / 2);
+            };
+
+            return (
+                <div className="space-y-4">
+                    {/* 上半部：互動地圖與截圖工具列 */}
+                    <div className="rounded-3xl border border-[#53C6C6]/50 bg-[#E6F7F7]/40 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <span className="px-2.5 py-1 bg-[#515C62] text-white rounded-xl text-xs font-black">📍 主位置基準：案{primaryLoc.sourceIndex + 1}</span>
+                                <span className="font-black text-slate-800 text-sm">{primaryLoc.fullLocation}</span>
+                                {mapSnapshot?.dataUrl && (
+                                    <span className="px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded-lg text-[11px] font-bold">
+                                        ✓ {mapSnapshot.isCustomUpload ? '已上傳/貼上截圖' : '已鎖定地圖截圖'} ({mapSnapshot.capturedAt})
+                                    </span>
+                                )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+                                {[['osm', '街道圖 (OSM)'], ['nlsc', '臺灣通用電子地圖'], ['satellite', '衛星影像']].map(([k, lbl]) => (
+                                    <button key={k} type="button" onClick={() => onBasemapChange(k)} className={`px-2.5 py-1 rounded-lg border transition-colors ${basemap === k ? 'bg-[#53C6C6] text-white border-[#53C6C6]' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>{lbl}</button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+                            <div className="lg:col-span-8 rounded-2xl overflow-hidden border-2 border-dashed border-[#515C62]/50 bg-white relative">
+                                <div ref={mapDivRef} style={{ height: '240px' }} className="w-full z-0" />
+                            </div>
+                            <div className="lg:col-span-4 flex flex-col justify-between gap-2 text-xs bg-white/80 p-3.5 rounded-2xl border border-slate-200">
+                                <div className="space-y-1 text-slate-600 leading-relaxed">
+                                    <div className="font-black text-[#515C62]">操作提示：</div>
+                                    <p>1. 平移縮放左側地圖至最清楚的路口視角，按下「擷取目前地圖為位置圖」。</p>
+                                    <p>2. 也可直接上傳圖片或按 <strong>Ctrl+V</strong> 貼上 Google 地圖／街景截圖。</p>
+                                    <p>3. 匯出 PPT 時會自動把圖嵌入第 2 頁，並畫上可編輯的藍綠拉引線。</p>
+                                </div>
+                                <div className="flex flex-col gap-1.5 pt-2 border-t border-slate-100">
+                                    <button type="button" disabled={capturing} onClick={handleCaptureMap} className="w-full py-2 bg-[#53C6C6] hover:bg-[#2D9D9D] text-white rounded-xl font-bold shadow-sm disabled:opacity-50">
+                                        {capturing ? '擷取底圖中...' : '📸 擷取目前地圖為位置圖'}
+                                    </button>
+                                    <div className="flex gap-1.5">
+                                        <button type="button" onClick={() => uploadRef.current?.click()} className="flex-1 py-1.5 bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-xl font-bold">📁 上傳圖片</button>
+                                        <input ref={uploadRef} type="file" accept="image/*" className="hidden" onChange={handleUploadImage} />
+                                        {mapSnapshot?.dataUrl && (
+                                            <button type="button" onClick={() => onSetMapSnapshot(null)} className="flex-1 py-1.5 bg-rose-50 border border-rose-200 text-rose-600 hover:bg-rose-100 rounded-xl font-bold">↺ 恢復案1定位</button>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* 下半部：16:9 桃園市府樣板第 2 頁即時排版預覽（含 SVG 拉引線） */}
+                    <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-black text-[#515C62]">第 2 頁簡報即時預覽（桃園市政府樣板風格｜匯出為原生可編輯折線拉引線）</span>
+                            {totalMapPages > 1 && (
+                                <div className="flex gap-1 text-[11px] font-bold">
+                                    {Array.from({ length: totalMapPages }, (_, i) => (
+                                        <button key={i} type="button" onClick={() => setPreviewPage(i)} className={`px-2.5 py-1 rounded-lg border ${safeMapPage === i ? 'bg-[#53C6C6] text-white border-[#53C6C6]' : 'bg-white text-slate-600 border-slate-200'}`}>
+                                            第 {i + 1} 頁 ({i * 6 + 1}-{Math.min(selectedCases.length, (i + 1) * 6)}案)
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="relative w-full overflow-hidden rounded-2xl border border-slate-300 shadow-soft bg-white" style={{ aspectRatio: '16 / 9', minHeight: '340px' }}>
+                            {/* 頁首藍綠條 */}
+                            <div className="absolute left-0 right-0 top-0 bg-[#53C6C6] flex items-center px-3 gap-2" style={{ height: pxY(0.72) }}>
+                                <div className="rounded-full border-2 border-white text-white font-black flex items-center justify-center shrink-0" style={{ width: '24px', height: '24px', fontSize: '12px' }}>桃</div>
+                                <div className="text-white font-black tracking-wide truncate" style={{ fontSize: 'clamp(11px, 1.5vw, 18px)' }}>
+                                    二、案件位置與各案內容簡述{totalMapPages > 1 ? ` (${safeMapPage + 1}/${totalMapPages})` : ''}
+                                </div>
+                            </div>
+
+                            {/* 中央地點標題膠囊 */}
+                            <div className="absolute bg-[#515C62] text-white font-black flex items-center justify-center rounded-lg px-2 truncate" style={{ left: pxX(mapBox.x), top: pxY(0.88), width: pxX(mapBox.w), height: pxY(0.44), fontSize: 'clamp(9px, 1vw, 13px)' }}>
+                                📍 {primaryLoc.fullLocation}
+                            </div>
+
+                            {/* 中央位置圖框 */}
+                            <div className="absolute border-2 border-dashed border-[#515C62] bg-slate-100 flex items-center justify-center overflow-hidden" style={{ left: pxX(mapBox.x), top: pxY(mapBox.y), width: pxX(mapBox.w), height: pxY(mapBox.h) }}>
+                                {mapSnapshot?.dataUrl ? (
+                                    <img src={mapSnapshot.dataUrl} alt="位置圖預覽" className="w-full h-full object-contain bg-white" />
+                                ) : (
+                                    <div className="text-center p-4 space-y-1 text-slate-500">
+                                        <div className="font-black text-xs text-[#515C62]">匯出時自動以案{primaryLoc.sourceIndex + 1}座標擷取底圖</div>
+                                        <div className="text-[11px]">（或點上方「擷取目前地圖為位置圖」鎖定畫面即時預覽）</div>
+                                    </div>
+                                )}
+                            </div>
+
+                            {/* 地圖底部標籤 */}
+                            <div className="absolute bg-white border border-slate-800 rounded flex items-center justify-center font-bold text-slate-800 truncate px-2" style={{ left: pxX(mapBox.x), top: pxY(6.46), width: pxX(mapBox.w), height: pxY(0.38), fontSize: 'clamp(7px, 0.72vw, 10px)' }}>
+                                基準：案{primaryLoc.sourceIndex + 1}（{mapSnapshot?.isCustomUpload ? '自訂截圖' : mapSnapshot?.dataUrl ? '已鎖定地圖' : '自動定位'}）｜座標：{mapMeta.lat.toFixed(5)}, {mapMeta.lng.toFixed(5)}
+                            </div>
+
+                            {/* SVG 藍綠折線拉引線與編號圓點 */}
+                            <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 ${W_IN} ${H_IN}`} preserveAspectRatio="none">
+                                {sliceCases.map((c, idx) => {
+                                    const caseNo = safeMapPage * 6 + idx + 1;
+                                    const anc = anchors[idx];
+                                    const isLeft = anc.isLeft;
+                                    const cardW = 3.04, cardH = 1.62;
+                                    const cardX = isLeft ? 0.24 : 10.05;
+                                    const cardY = getCardTopY(anc.colIdx, anc.colTotal);
+                                    const startX = isLeft ? (cardX + cardW) : cardX;
+                                    const startY = cardY + cardH * 0.56;
+                                    const elbowX = isLeft ? (mapBox.x - 0.16) : (mapBox.x + mapBox.w + 0.16);
+                                    const dotX = mapBox.x + anc.rx * mapBox.w;
+                                    const dotY = mapBox.y + anc.ry * mapBox.h;
+                                    return (
+                                        <g key={c.id || idx}>
+                                            <polyline
+                                                points={`${startX},${startY} ${elbowX},${startY} ${dotX},${dotY}`}
+                                                fill="none" stroke="#53C6C6" strokeWidth="0.045" strokeLinejoin="round"
+                                            />
+                                            <circle cx={dotX} cy={dotY} r="0.16" fill={c.status === 'CLOSED' ? '#515C62' : '#E11D48'} stroke="#FFFFFF" strokeWidth="0.035" />
+                                            <text x={dotX} y={dotY + 0.05} textAnchor="middle" fill="#FFFFFF" fontSize="0.16" fontWeight="bold">{caseNo}</text>
+                                        </g>
+                                    );
+                                })}
+                            </svg>
+
+                            {/* 左右各案簡述卡片 */}
+                            {sliceCases.map((c, idx) => {
+                                const caseNo = safeMapPage * 6 + idx + 1;
+                                const globalIdx = safeMapPage * 6 + idx;
+                                const anc = anchors[idx];
+                                const cardW = 3.04, cardH = 1.62;
+                                const cardX = anc.isLeft ? 0.24 : 10.05;
+                                const cardY = getCardTopY(anc.colIdx, anc.colTotal);
+                                const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : null;
+                                const lastSt = stList ? stList[stList.length - 1] : null;
+                                const e = { ...(c.extData || {}), ...(lastSt?.extData || {}) };
+                                const catLabel = CATEGORIES[lastSt?.category || c.category]?.label || c.category;
+                                const dateTxt = (e.surveyDate || e.replyDate || e.assignDate || e.receiveDate || c.createdAt || '').substring(0, 10) || '-';
+                                const resTxt = (e.surveyResolution || e.replyContent || e.handlingStatus || '').replace(/\s+/g, ' ').trim();
+                                const pillBg = c.status === 'CLOSED' ? 'bg-[#515C62]' : 'bg-[#A67665]';
+                                return (
+                                    <div key={c.id || idx} onClick={() => onSelectCase(c)} className="absolute cursor-pointer group" style={{ left: pxX(cardX), top: pxY(cardY), width: pxX(cardW), height: pxY(cardH) }}>
+                                        <div className="absolute inset-x-0 bottom-0 bg-white border border-[#A67665] overflow-hidden px-1.5 pb-1.5" style={{ top: '12%', fontSize: 'clamp(7px, 0.7vw, 10px)' }}>
+                                            <div className="pt-3.5 space-y-0.5 text-slate-800 leading-tight line-clamp-4">
+                                                <div className="truncate"><span className="font-bold">內容：</span>{c.content || '（無）'}</div>
+                                                <div className="line-clamp-2"><span className="font-bold text-[#A67665]">決議：</span>{resTxt || '（未填）'}</div>
+                                            </div>
+                                        </div>
+                                        <div className={`absolute top-0 left-1 right-1 ${pillBg} text-white font-bold rounded-full px-2 flex items-center justify-between truncate`} style={{ height: '24%', fontSize: 'clamp(7px, 0.68vw, 9.5px)' }}>
+                                            <span className="truncate">案{caseNo}｜{dateTxt}｜{catLabel}</span>
+                                            {globalIdx > 0 && (
+                                                <button type="button" onClick={(ev) => { ev.stopPropagation(); onMakePrimary(c.id); }} className="ml-1 px-1 bg-white/25 hover:bg-white/40 rounded text-[8px] shrink-0 opacity-0 group-hover:opacity-100">設案1</button>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+
+                            {/* 頁尾藍綠條 */}
+                            <div className="absolute left-0 right-0 bottom-0 bg-[#53C6C6] flex items-center justify-between px-3 text-[#E6F9F9] font-bold" style={{ height: pxY(0.54), fontSize: 'clamp(7px, 0.7vw, 10px)' }}>
+                                <span>交通工程科｜位置圖基準：{primaryLoc.fullLocation}</span>
+                                <span className="text-[#515C62] font-black">2</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        const HistoryReportView = ({ cases, onSelectCase, filterState, onFilterChange, onClearFilter, selectedIds, onSetSelectedIds, onNotify }) => {
+            const [sortOrder, setSortOrder] = useState('ASC');
+            const [rightTab, setRightTab] = useState('TIMELINE'); // TIMELINE | MAP_PAGES | PROGRESS | ANALYSIS
+            const [onlySelected, setOnlySelected] = useState(false);
+            const [showMoreFilters, setShowMoreFilters] = useState(false);
+            const [reportTitle, setReportTitle] = useState('');
+            const [custom, setCustom] = useState({ summary: '', commonPoints: '', diffPoints: '', shortTerm: '', midLongTerm: '', tracking: '' });
+            const [exportingPpt, setExportingPpt] = useState(false);
+            const [includeCover, setIncludeCover] = useState(false);
+            const [basemap, setBasemap] = useState('osm');
+            const [mapSnapshot, setMapSnapshot] = useState(null);
+            const debouncedFilter = useDebouncedValue(filterState, 160);
+
+            const extraFilterCount = useMemo(() => (
+                ['district', 'category', 'keyword', 'dateFrom', 'dateTo'].filter(k => filterState[k] && String(filterState[k]).trim() !== '').length
+            ), [filterState]);
+
+            // 依路口、申請人、行政區、類別、關鍵字與日期區間篩選案件
+            const matchingCases = useMemo(() => {
+                const locQ = (debouncedFilter.location || '').trim().toLowerCase();
+                const petQ = (debouncedFilter.petitioner || '').trim().toLowerCase();
+                const kwQ = (debouncedFilter.keyword || '').trim().toLowerCase();
+                const { district, category, dateFrom, dateTo } = debouncedFilter;
+
+                return cases.filter(c => {
+                    const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : [{ category: c.category, content: c.content, petitionerName: c.petitioner?.name, extData: c.extData || {} }];
+                    const exts = [c.extData || {}, ...stList.map(s => s.extData || {})];
+
+                    if (district && c.location?.district !== district) return false;
+                    if (category && c.category !== category && !stList.some(s => s.category === category)) return false;
+                    if (locQ && !`${c.location?.district || ''}${c.location?.address || ''}`.toLowerCase().includes(locQ)) return false;
+                    if (petQ) {
+                        const petPool = [c.petitioner?.name, ...stList.map(s => s.petitionerName), ...exts.flatMap(e => [e.hostUnit, e.forwardUnit, e.assignee])].filter(Boolean).join(' ').toLowerCase();
+                        if (!petPool.includes(petQ)) return false;
+                    }
+                    if (kwQ) {
+                        const allPool = [c.location?.district, c.location?.address, c.petitioner?.name, c.content, ...stList.map(s => s.content), ...exts.flatMap(e => [e.surveyDocNo, e.replyDocNo, e.recordDocNo, e.surveyResolution, e.replyContent, e.handlingStatus, e.note, e.assignee, e.hostUnit])].filter(Boolean).join(' ').toLowerCase();
+                        if (!allPool.includes(kwQ)) return false;
+                    }
+                    if (dateFrom || dateTo) {
+                        const ok = exts.some(e => {
+                            const d = (e.surveyDate || e.replyDate || e.receiveDate || c.createdAt || '').substring(0, 10);
+                            return d && (!dateFrom || d >= dateFrom) && (!dateTo || d <= dateTo);
+                        });
+                        if (!ok) return false;
+                    }
+                    return true;
+                });
+            }, [cases, debouncedFilter]);
+
+            // 依 selectedIds 順序對應案件，確保第 1 個勾選案件確實為 selectedCases[0]（主位置圖基準）
+            const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+            const selectedCases = useMemo(() => {
+                const byId = new Map(cases.map(c => [c.id, c]));
+                return selectedIds.map(id => byId.get(id)).filter(Boolean);
+            }, [cases, selectedIds]);
+            const displayList = useMemo(() => onlySelected ? matchingCases.filter(c => selectedSet.has(c.id)) : matchingCases, [matchingCases, onlySelected, selectedSet]);
+
+            const timelineEntries = useMemo(() => buildTimelineEntries(selectedCases, sortOrder), [selectedCases, sortOrder]);
+            const primaryLoc = useMemo(() => getPrimaryLocationFromCases(selectedCases), [selectedCases]);
+            const analysis = useMemo(() => analyzeHistoryTimeline(selectedCases, timelineEntries), [selectedCases, timelineEntries]);
+
+            // 若更換「案 1 基準」且非自訂上傳截圖，自動清除舊自動截圖以對應新案 1
+            const primaryId = selectedCases[0]?.id || '';
+            const prevPrimaryRef = useRef(primaryId);
+            useEffect(() => {
+                if (prevPrimaryRef.current && prevPrimaryRef.current !== primaryId) {
+                    setMapSnapshot(prev => (prev?.isCustomUpload ? prev : null));
+                }
+                prevPrimaryRef.current = primaryId;
+            }, [primaryId]);
+
+            const autoTitle = useMemo(() => {
+                if (filterState.location?.trim()) return `${filterState.location.trim()} 案件歷程彙整`;
+                if (filterState.petitioner?.trim()) return `${filterState.petitioner.trim()} 陳情案件歷程彙整`;
+                if (selectedCases.length > 0 && analysis.topLocations.length > 0) return `${analysis.topLocations[0][0]} 案件歷程彙整`;
+                return '路口案件歷程彙整簡報';
+            }, [filterState.location, filterState.petitioner, selectedCases.length, analysis.topLocations]);
+
+            const selectionSig = useMemo(() => selectedCases.map(c => c.id).sort().join('|'), [selectedCases]);
+            useEffect(() => {
+                setReportTitle(autoTitle);
+                setCustom({
+                    summary: analysis.summaryText,
+                    commonPoints: analysis.commonPointsText,
+                    diffPoints: analysis.diffPointsText,
+                    shortTerm: analysis.shortTermText,
+                    midLongTerm: analysis.midLongTermText,
+                    tracking: analysis.trackingText
+                });
+            }, [selectionSig]);
+
+            const toggleId = (id) => onSetSelectedIds(selectedSet.has(id) ? selectedIds.filter(x => x !== id) : [...selectedIds, id]);
+            const selectAllMatching = () => onSetSelectedIds(Array.from(new Set([...selectedIds, ...matchingCases.map(c => c.id)])));
+            const clearSelection = () => { onSetSelectedIds([]); setMapSnapshot(null); };
+            const makePrimaryCase = (id) => {
+                const rest = selectedIds.filter(x => x !== id);
+                onSetSelectedIds([id, ...rest]);
+            };
+
+            const estTimelinePages = Math.max(1, Math.ceil(timelineEntries.length / 5));
+            const estMapPages = Math.max(1, Math.ceil(selectedCases.length / 6));
+            const estProgPages = Math.max(1, Math.ceil(selectedCases.length / 6));
+            const estTotalSlides = estTimelinePages + estMapPages + estProgPages + (includeCover ? 2 : 0);
+
+            const copyTextReport = () => {
+                const lines = [
+                    `【${reportTitle || autoTitle}】`,
+                    `彙整期間：${analysis.dateRange}｜共 ${analysis.totalCases} 件案件（${analysis.totalEvents} 筆節點）｜已派工 ${analysis.dispatchedEvents} 筆｜已完工 ${analysis.completedEvents} 筆`,
+                    '',
+                    '一、案件歷程總表（申請時間 → 陳情內容 → 會勘時間 → 會勘決議 → 派工／完工）：',
+                    ...timelineEntries.map((e, i) => `${i + 1}. [${e.district}${e.address}] 申請:${e.receiveDate}｜會勘:${e.surveyDateDisplay}｜申請人:${e.petitioner || e.hostUnit || '-'}\n   陳情內容：${e.content || '-'}\n   會勘決議：${e.resolution || '(尚未填寫決議)'}\n   派工時間：${e.dispatchDate || (e.noDispatchRequired ? '免派工' : '-')}｜完工時間：${e.completionDate || '-'} (${e.statusLabel})`),
+                    '',
+                    '二、改善決議共同點：',
+                    custom.commonPoints || analysis.commonPointsText,
+                    '',
+                    '三、陳情與決議差異分析：',
+                    custom.diffPoints || analysis.diffPointsText
+                ].join('\n');
+                const ta = document.createElement('textarea');
+                ta.value = lines; document.body.appendChild(ta); ta.select();
+                try { document.execCommand('copy'); onNotify('複製成功', '已將歷程與決議摘要複製到剪貼簿，可直接貼上使用。'); } catch (e) {}
+                ta.remove();
+            };
+
+            const handleExportPpt = async () => {
+                if (!selectedCases.length) return;
+                setExportingPpt(true);
+                try {
+                    await exportHistoryPptx({
+                        title: reportTitle || autoTitle,
+                        selectedCases,
+                        entries: timelineEntries,
+                        analysis,
+                        mapSnapshot,
+                        includeCover,
+                        basemap
+                    });
+                    onNotify(
+                        '桃園樣板 PPT 簡報匯出完成',
+                        `已依「桃園市政府（交通工程科）」樣板產製「${reportTitle || autoTitle}」（共 ${estTotalSlides} 頁）：\n` +
+                        `• 第 1 部分：案件歷程（${estTimelinePages} 頁）\n` +
+                        `• 第 2 部分：主位置圖＋拉引線簡述（${estMapPages} 頁，基準：案${primaryLoc.sourceIndex + 1}）\n` +
+                        `• 第 3 部分：目前辦理進度（${estProgPages} 頁）` +
+                        (includeCover ? '\n• 已附加桃園市政府封面／結尾頁' : '')
+                    );
+                } catch (err) {
+                    onNotify('簡報匯出失敗', err?.message || '產製簡報時發生錯誤，請稍後再試。');
+                } finally { setExportingPpt(false); }
+            };
+
+            const todayTime = useMemo(() => { const d = new Date(); d.setHours(0,0,0,0); return d.getTime(); }, []);
+
+            return (
+                <div className="h-full flex flex-col xl:flex-row gap-4 overflow-y-auto xl:overflow-hidden animate-fade-in pb-20 md:pb-0">
+                    {/* 左欄：精簡搜尋區 + 加長型案件勾選列表 */}
+                    <div className="w-full xl:w-[400px] 2xl:w-[440px] shrink-0 flex flex-col bg-white rounded-3xl shadow-soft border border-slate-100 overflow-hidden h-[560px] xl:h-full">
+                        {/* 頂部精簡搜尋區（壓縮高度，把最大可視高度留給下方清單） */}
+                        <div className="p-3.5 border-b border-slate-100 space-y-2 shrink-0 bg-white">
+                            <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-sm font-black text-slate-800 flex items-center gap-1.5">
+                                    <span className="p-1.5 rounded-lg bg-indigo-50 text-primary"><Icon name="search" size={14}/></span>
+                                    篩選並挑選案件
+                                </h3>
+                                <div className="flex items-center gap-1.5">
+                                    <button type="button" onClick={() => setShowMoreFilters(v => !v)} className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${showMoreFilters || extraFilterCount > 0 ? 'bg-indigo-50 text-primary border-indigo-200' : 'bg-slate-50 text-slate-600 border-slate-200'}`}>
+                                        {showMoreFilters ? '收合條件 ▲' : `進階條件${extraFilterCount > 0 ? ` (${extraFilterCount})` : ''} ▼`}
+                                    </button>
+                                    {(filterState.location || filterState.petitioner || extraFilterCount > 0) && (
+                                        <button type="button" onClick={onClearFilter} className="text-[11px] font-bold text-rose-500 hover:underline px-1">重設</button>
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* 常駐單列：路口與申請人 */}
+                            <div className="grid grid-cols-2 gap-2 text-xs">
+                                <input type="text" placeholder="路口 / 地點（例：中正路）" className="w-full rounded-xl px-3 py-2" value={filterState.location} onChange={e => onFilterChange({ location: e.target.value })} />
+                                <input type="text" placeholder="申請人 / 議員 / 承辦" className="w-full rounded-xl px-3 py-2" value={filterState.petitioner} onChange={e => onFilterChange({ petitioner: e.target.value })} />
+                            </div>
+
+                            {/* 可收合之進階條件 */}
+                            {showMoreFilters && (
+                                <div className="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-100 animate-fade-in">
+                                    <select className="w-full rounded-xl px-2.5 py-1.5" value={filterState.district} onChange={e => onFilterChange({ district: e.target.value })}>
+                                        <option value="">全部行政區</option>
+                                        {TAOYUAN_DISTRICTS.map(d => <option key={d} value={d}>{d}</option>)}
+                                    </select>
+                                    <select className="w-full rounded-xl px-2.5 py-1.5" value={filterState.category} onChange={e => onFilterChange({ category: e.target.value })}>
+                                        <option value="">全部類別</option>
+                                        {Object.keys(CATEGORIES).map(k => <option key={k} value={k}>{CATEGORIES[k].label}</option>)}
+                                    </select>
+                                    <input type="text" placeholder="事由 / 決議 / 文號關鍵字" className="col-span-2 w-full rounded-xl px-2.5 py-1.5" value={filterState.keyword} onChange={e => onFilterChange({ keyword: e.target.value })} />
+                                    <input type="date" className="w-full rounded-xl px-2.5 py-1.5" value={filterState.dateFrom} onChange={e => onFilterChange({ dateFrom: e.target.value })} />
+                                    <input type="date" className="w-full rounded-xl px-2.5 py-1.5" value={filterState.dateTo} onChange={e => onFilterChange({ dateTo: e.target.value })} />
+                                </div>
+                            )}
+
+                            {/* 勾選操作列 */}
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-100 text-[11px] font-bold">
+                                <span className="text-slate-500">符合 <strong className="text-slate-800">{matchingCases.length}</strong> 筆 ｜ 已選 <strong className="text-primary">{selectedCases.length}</strong> 件</span>
+                                <div className="flex gap-1">
+                                    <button type="button" onClick={selectAllMatching} className="px-2 py-1 bg-indigo-50 text-primary rounded-lg hover:bg-indigo-100">全選符合</button>
+                                    <button type="button" onClick={() => setOnlySelected(v => !v)} className={`px-2 py-1 rounded-lg border ${onlySelected ? 'bg-primary text-white border-primary' : 'bg-white text-slate-600 border-slate-200'}`}>僅看已選</button>
+                                    {selectedCases.length > 0 && <button type="button" onClick={clearSelection} className="px-2 py-1 bg-rose-50 text-rose-600 rounded-lg">清空</button>}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* 加長可視高度的案件勾選清單 */}
+                        <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5 bg-slate-50/50">
+                            {displayList.length === 0 ? (
+                                <div className="py-16 text-center text-xs font-bold text-slate-400">查無符合條件的案件</div>
+                            ) : displayList.slice(0, 250).map(c => {
+                                const checked = selectedSet.has(c.id);
+                                const selOrder = checked ? selectedIds.indexOf(c.id) : -1;
+                                const dt = c.extData?.surveyDate || c.extData?.replyDate || c.extData?.receiveDate || c.createdAt;
+                                return (
+                                    <div key={c.id} onClick={() => toggleId(c.id)} className={`px-3 py-2.5 rounded-2xl border cursor-pointer transition-all flex gap-2.5 items-start ${checked ? 'bg-indigo-50/75 border-primary shadow-sm' : 'bg-white border-slate-200 hover:border-slate-300'}`}>
+                                        <input type="checkbox" checked={checked} onChange={() => {}} className="mt-0.5 w-4 h-4 rounded shrink-0 accent-indigo-600" />
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex items-center justify-between gap-1.5">
+                                                <div className="font-black text-xs text-slate-800 truncate">
+                                                    {checked && (
+                                                        <span className={`inline-block mr-1 px-1.5 py-0.5 rounded text-[10px] font-black text-white ${selOrder === 0 ? 'bg-[#53C6C6]' : 'bg-[#515C62]'}`}>
+                                                            {selOrder === 0 ? '案1基準' : `案${selOrder + 1}`}
+                                                        </span>
+                                                    )}
+                                                    {c.caseType === 'SPECIAL' ? '特殊交辦' : `${c.location?.district || ''} ${c.location?.address || ''}`}
+                                                </div>
+                                                <span className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold ${c.status === 'CLOSED' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>{c.status === 'CLOSED' ? '結案' : '辦理中'}</span>
+                                            </div>
+                                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 mt-0.5">
+                                                <span className="truncate">{CATEGORIES[c.category]?.label || c.category}{c.petitioner?.name ? `｜${c.petitioner.name}` : ''}{c.stages?.length > 1 ? ` (${c.stages.length}階段)` : ''}</span>
+                                                <div className="flex items-center gap-1 shrink-0">
+                                                    {checked && selOrder > 0 && (
+                                                        <button type="button" onClick={(ev) => { ev.stopPropagation(); makePrimaryCase(c.id); }} className="px-1.5 py-0.5 bg-[#E6F7F7] text-[#2D9D9D] hover:bg-[#53C6C6] hover:text-white rounded text-[10px] font-bold transition-colors">設為案1</button>
+                                                    )}
+                                                    <span className="font-mono text-[10px] text-slate-400">{dt ? String(dt).substring(0, 10) : '-'}</span>
+                                                </div>
+                                            </div>
+                                            {(c.content || c.extData?.surveyResolution) && (
+                                                <div className="text-[11px] text-slate-500 truncate mt-0.5">{c.extData?.surveyResolution ? `決議：${c.extData.surveyResolution}` : c.content}</div>
+                                            )}
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                            {displayList.length > 250 && <div className="text-center text-[11px] text-slate-400 py-2">僅顯示前 250 筆，請輸入更精確的路口或申請人條件</div>}
+                        </div>
+                    </div>
+
+                    {/* 右欄：簡報 3 頁預覽、共同點與差異分析及匯出區 */}
+                    <div className="flex-1 min-w-0 flex flex-col bg-white rounded-3xl shadow-soft border border-slate-100 overflow-hidden min-h-[520px] xl:min-h-0">
+                        {selectedCases.length === 0 ? (
+                            <div className="flex-1 flex flex-col items-center justify-center p-10 text-center text-slate-400 space-y-3">
+                                <div className="w-16 h-16 rounded-3xl bg-[#E6F7F7] text-[#2D9D9D] flex items-center justify-center"><Icon name="slides" size={30}/></div>
+                                <h3 className="text-lg font-black text-slate-700">請從左側勾選欲彙整的案件</h3>
+                                <p className="text-xs max-w-md leading-relaxed">
+                                    勾選案件後系統將套用 <strong>桃園市政府（交通工程科）樣板</strong>，依 <strong>「原則 3 頁」</strong> 自動編排簡報：<br/>
+                                    <strong>第 1 頁</strong>：篩選案件歷程（過多自動增加頁數）<br/>
+                                    <strong>第 2 頁</strong>：主位置圖截圖（以案 1 為主，支援直接截圖／貼上）＋ <strong>藍綠拉引線</strong>簡述各案內容<br/>
+                                    <strong>第 3 頁</strong>：各案件目前辦理進度（含指標卡與進度總表）
+                                </p>
+                            </div>
+                        ) : (
+                            <>
+                                {/* 報表標題與匯出工具列 */}
+                                <div className="p-4 md:p-5 border-b border-slate-100 space-y-2.5 shrink-0">
+                                    <div className="space-y-2">
+                                        <div>
+                                            <input type="text" className="w-full rounded-xl px-3.5 py-2 font-black text-base text-slate-800 bg-slate-50 border border-slate-200" value={reportTitle} onChange={e => setReportTitle(e.target.value)} placeholder="輸入簡報與報表標題..." />
+                                            <div className="text-[11px] text-slate-500 mt-1 px-1">
+                                                涵蓋期間：{analysis.dateRange} ｜ 共 <strong>{analysis.totalCases}</strong> 件（{analysis.totalEvents} 筆節點）｜ 位置圖基準：<strong>案{primaryLoc.sourceIndex + 1}（{primaryLoc.fullLocation}）</strong>｜ 桃園樣板預計 <strong>{estTotalSlides}</strong> 頁
+                                            </div>
+                                        </div>
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <label className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#E6F7F7]/70 border border-[#53C6C6]/40 rounded-xl text-[11px] font-bold text-[#2D9D9D] cursor-pointer select-none whitespace-nowrap">
+                                                <input type="checkbox" checked={includeCover} onChange={e => setIncludeCover(e.target.checked)} className="w-3.5 h-3.5 accent-[#53C6C6]" />
+                                                附加桃園市府封面／結尾頁
+                                            </label>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <button type="button" onClick={copyTextReport} className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5"><Icon name="copy" size={14}/> 複製摘要</button>
+                                                <button type="button" onClick={() => exportHistoryExcel(reportTitle || autoTitle, timelineEntries, analysis, custom)} className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5"><Icon name="file" size={14}/> 匯出 Excel</button>
+                                                <button type="button" disabled={exportingPpt} onClick={handleExportPpt} className="px-4 py-1.5 bg-[#53C6C6] hover:bg-[#2D9D9D] text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-1.5 disabled:opacity-50">
+                                                    <Icon name="slides" size={15}/> {exportingPpt ? '擷取位置圖並產製中...' : '下載 PPT 簡報 (.pptx)'}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    {/* 簡報 3 頁預覽切換 + 共同點差異分析 */}
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                        <div className="flex flex-wrap bg-slate-100 p-1 rounded-xl text-xs font-bold gap-0.5">
+                                            {[
+                                                ['TIMELINE', '第1頁：案件歷程'],
+                                                ['MAP_PAGES', '第2頁：位置圖與拉引線'],
+                                                ['PROGRESS', '第3頁：目前辦理進度'],
+                                                ['ANALYSIS', '共同點與差異分析']
+                                            ].map(([k, lbl]) => (
+                                                <button key={k} onClick={() => setRightTab(k)} className={`px-3 py-1.5 rounded-lg transition-all ${rightTab === k ? 'bg-white text-primary shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>{lbl}</button>
+                                            ))}
+                                        </div>
+                                        {rightTab === 'TIMELINE' && (
+                                            <button onClick={() => setSortOrder(s => s === 'ASC' ? 'DESC' : 'ASC')} className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100">
+                                                排序：{sortOrder === 'ASC' ? '由舊到新 ↑' : '由新到舊 ↓'}
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* 右側主要預覽內容區 */}
+                                <div className="flex-1 overflow-y-auto p-4 md:p-5">
+                                    {/* 第 1 頁預覽：篩選案件歷程 */}
+                                    {rightTab === 'TIMELINE' && (
+                                        <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                                            <table className="w-full text-xs text-left">
+                                                <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                                                    <tr>
+                                                        <th className="px-3 py-3 font-bold whitespace-nowrap">申請時間</th>
+                                                        <th className="px-3 py-3 font-bold">地點與申請人</th>
+                                                        <th className="px-3 py-3 font-bold w-1/4">陳情內容</th>
+                                                        <th className="px-3 py-3 font-bold whitespace-nowrap">會勘時間</th>
+                                                        <th className="px-3 py-3 font-bold w-1/3">會勘決議事項</th>
+                                                        <th className="px-3 py-3 font-bold whitespace-nowrap">派工 / 完工</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100">
+                                                    {timelineEntries.map(en => (
+                                                        <tr key={en.uid} onClick={() => onSelectCase(en.caseRef)} className="hover:bg-indigo-50/40 cursor-pointer">
+                                                            <td className="px-3 py-3 whitespace-nowrap">
+                                                                <div className="font-bold text-slate-700">{en.receiveDate}</div>
+                                                                <div className="mt-1"><CategoryBadge category={en.category} /></div>
+                                                            </td>
+                                                            <td className="px-3 py-3">
+                                                                <div className="font-bold text-slate-800">{en.district} {en.address}</div>
+                                                                <div className="text-slate-500 mt-0.5">{en.petitioner || en.hostUnit || '-'}｜{en.stageName}</div>
+                                                            </td>
+                                                            <td className="px-3 py-3 text-slate-600 whitespace-pre-wrap">{en.content || '-'}</td>
+                                                            <td className="px-3 py-3 whitespace-nowrap font-bold text-primary">{en.surveyDateDisplay}</td>
+                                                            <td className="px-3 py-3 text-slate-800 whitespace-pre-wrap">{en.resolution || <span className="text-slate-400 italic">尚未填寫</span>}</td>
+                                                            <td className="px-3 py-3 whitespace-nowrap">
+                                                                <div className="text-slate-600">派：{en.dispatchDate || (en.noDispatchRequired ? '免派工' : '-')}</div>
+                                                                <div className="text-emerald-700 font-bold">完：{en.completionDate || '-'}</div>
+                                                            </td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    )}
+
+                                    {/* 第 2 頁預覽：主位置圖截圖與藍綠拉引線簡述 */}
+                                    {rightTab === 'MAP_PAGES' && (
+                                        <PrimaryMapSnapshotCard
+                                            selectedCases={selectedCases}
+                                            primaryLoc={primaryLoc}
+                                            basemap={basemap}
+                                            onBasemapChange={setBasemap}
+                                            mapSnapshot={mapSnapshot}
+                                            onSetMapSnapshot={setMapSnapshot}
+                                            onMakePrimary={makePrimaryCase}
+                                            onSelectCase={onSelectCase}
+                                            onNotify={onNotify}
+                                        />
+                                    )}
+
+                                    {/* 第 3 頁預覽：各案件目前辦理進度 */}
+                                    {rightTab === 'PROGRESS' && (
+                                        <div className="space-y-4">
+                                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                                {[
+                                                    ['彙整案件數', `${analysis.totalCases} 件`, 'text-primary bg-indigo-50 border-indigo-100'],
+                                                    ['辦理中案件', `${selectedCases.filter(c => c.status !== 'CLOSED' && c.status !== 'MERGED').length} 件`, 'text-amber-700 bg-amber-50 border-amber-100'],
+                                                    ['已派工節點', `${analysis.dispatchedEvents} 筆`, 'text-sky-700 bg-sky-50 border-sky-100'],
+                                                    ['已結案 (結案率)', `${analysis.closedCases} 件 (${analysis.closeRate}%)`, 'text-emerald-700 bg-emerald-50 border-emerald-100']
+                                                ].map(([lbl, val, cls]) => (
+                                                    <div key={lbl} className={`p-3.5 rounded-2xl border ${cls}`}>
+                                                        <div className="text-[11px] font-bold opacity-80">{lbl}</div>
+                                                        <div className="text-lg font-black mt-0.5">{val}</div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                            <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                                                <table className="w-full text-xs text-left">
+                                                    <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
+                                                        <tr>
+                                                            <th className="px-3 py-3 font-bold">路口 / 地點</th>
+                                                            <th className="px-3 py-3 font-bold whitespace-nowrap">類別</th>
+                                                            <th className="px-3 py-3 font-bold whitespace-nowrap">承辦人</th>
+                                                            <th className="px-3 py-3 font-bold whitespace-nowrap">目前狀態</th>
+                                                            <th className="px-3 py-3 font-bold whitespace-nowrap">派工時間</th>
+                                                            <th className="px-3 py-3 font-bold whitespace-nowrap">完工 / 期限</th>
+                                                            <th className="px-3 py-3 font-bold w-1/3">最新辦理進度與備註</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-slate-100">
+                                                        {selectedCases.map(c => {
+                                                            const stList = Array.isArray(c.stages) && c.stages.length ? c.stages : null;
+                                                            const lastSt = stList ? stList[stList.length - 1] : null;
+                                                            const e = { ...(c.extData || {}), ...(lastSt?.extData || {}) };
+                                                            const dlInfo = getDeadlineInfo(c, todayTime);
+                                                            return (
+                                                                <tr key={c.id} onClick={() => onSelectCase(c)} className="hover:bg-indigo-50/40 cursor-pointer">
+                                                                    <td className="px-3 py-3 font-bold text-slate-800">{c.location?.district} {c.location?.address || c.content?.slice(0, 20)}</td>
+                                                                    <td className="px-3 py-3 whitespace-nowrap"><CategoryBadge category={lastSt?.category || c.category} /></td>
+                                                                    <td className="px-3 py-3 whitespace-nowrap font-bold text-slate-700">{e.assignee || '未指派'}</td>
+                                                                    <td className="px-3 py-3 whitespace-nowrap"><div className="flex items-center gap-1"><StatusBadge status={c.status} /><WarningBadge caseData={c} dlInfo={dlInfo} /></div></td>
+                                                                    <td className="px-3 py-3 whitespace-nowrap text-slate-600">{e.dispatchDate || (e.noDispatchRequired ? '免派工' : '未派工')}</td>
+                                                                    <td className="px-3 py-3 whitespace-nowrap">
+                                                                        <div className="font-bold text-emerald-700">{e.completionDate || '尚未完工'}</div>
+                                                                        {c.status !== 'CLOSED' && e.completionDeadline && <div className={`text-[11px] ${getDeadlineColor(c, dlInfo.status)}`}>期限：{e.completionDeadline}</div>}
+                                                                    </td>
+                                                                    <td className="px-3 py-3 text-slate-600 whitespace-pre-wrap">{[e.note ? `備註：${e.note}` : '', e.surveyResolution || e.replyContent || ''].filter(Boolean).join('\n') || '-'}</td>
+                                                                </tr>
+                                                            );
+                                                        })}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* 同路口陳情內容與改善決議：共同點與差異分析（供研判與 Excel 匯出） */}
+                                    {rightTab === 'ANALYSIS' && (
+                                        <div className="space-y-4 text-xs">
+                                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                                <div className="bg-indigo-50/50 p-4 rounded-2xl border border-indigo-100 space-y-2">
+                                                    <div className="font-black text-primary text-sm">一、改善決議共同點與重複訴求</div>
+                                                    <textarea rows="6" className="w-full rounded-xl p-3 bg-white border border-indigo-200 leading-relaxed" value={custom.commonPoints} onChange={e => setCustom(p => ({ ...p, commonPoints: e.target.value }))} />
+                                                </div>
+                                                <div className="bg-sky-50/50 p-4 rounded-2xl border border-sky-100 space-y-2">
+                                                    <div className="font-black text-sky-700 text-sm">二、陳情內容與各期決議差異及演變</div>
+                                                    <textarea rows="6" className="w-full rounded-xl p-3 bg-white border border-sky-200 leading-relaxed" value={custom.diffPoints} onChange={e => setCustom(p => ({ ...p, diffPoints: e.target.value }))} />
+                                                </div>
+                                            </div>
+                                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                                <Field label="短期立即措施建議" labelClass="font-bold text-slate-600"><textarea rows="4" className="w-full rounded-xl p-3 bg-white border border-slate-200 leading-relaxed" value={custom.shortTerm} onChange={e => setCustom(p => ({ ...p, shortTerm: e.target.value }))} /></Field>
+                                                <Field label="中長期改善與整合方案" labelClass="font-bold text-slate-600"><textarea rows="4" className="w-full rounded-xl p-3 bg-white border border-slate-200 leading-relaxed" value={custom.midLongTerm} onChange={e => setCustom(p => ({ ...p, midLongTerm: e.target.value }))} /></Field>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // ============================================================================
         // 9. 主系統容器 (CaseManagementSystem)
         // ============================================================================
+        const EMPTY_HISTORY_FILTER = { location: '', petitioner: '', district: '', category: '', keyword: '', dateFrom: '', dateTo: '' };
+
         const CaseManagementSystem = () => {
-            const [view, setView] = useState('LIST'), [cases, setCases] = useState([]), [selectedCase, setSelectedCase] = useState(null);
+            const [view, setView] = useState('LIST'), [returnView, setReturnView] = useState('LIST');
+            const [cases, setCases] = useState([]), [selectedCase, setSelectedCase] = useState(null);
             const [showNotif, setShowNotif] = useState(false), [showMenu, setShowMenu] = useState(false);
             const [showFb, setShowFb] = useState(false), [showTheme, setShowTheme] = useState(false), [showImport, setShowImport] = useState(false);
             const [syncStatus, setSyncStatus] = useState('LOCAL_ONLY');
             const [sysModal, setSysModal] = useState({ isOpen: false });
             const [activeTab, setActiveTab] = useState('PROCESSING');
 
-            // 提升搜尋與分頁狀態至主容器，確保開啟案件詳情再返回清單時不會重置條件與頁碼
             const [searchNormal, setSearchNormal] = useState({ ...EMPTY_SEARCH });
             const [searchSpecial, setSearchSpecial] = useState({ ...EMPTY_SEARCH });
             const [showAdvNormal, setShowAdvNormal] = useState(false);
@@ -1586,10 +3508,15 @@
             const [pageSpecial, setPageSpecial] = useState(1);
             const [pageSize, setPageSize] = useState(50);
 
+            const [historyFilter, setHistoryFilter] = useState({ ...EMPTY_HISTORY_FILTER });
+            const [historySelectedIds, setHistorySelectedIds] = useState([]);
+
             const [theme, setTheme] = useState(() => { try { const s = JSON.parse(localStorage.getItem('user_theme_config')); if (s?.primary) return s; } catch {} return THEME_PRESETS[0]; });
             const [fbCfg, setFbCfg] = useState(() => { try { const s = JSON.parse(localStorage.getItem('user_firebase_config')); if (s?.apiKey) return s; } catch {} return DEFAULT_FIREBASE_CONFIG; });
             const colName = fbCfg?.collectionName || 'my_cases';
             const jsonRef = useRef(null);
+
+            const openDetailFrom = (c, fromView) => { setSelectedCase(c); setReturnView(fromView); setView('DETAIL'); };
 
             useEffect(() => {
                 const r = document.documentElement;
@@ -1621,7 +3548,6 @@
                 return () => { clearInterval(timer); if (unsub) unsub(); };
             }, [fbCfg, colName]);
 
-            // 延遲寫入本地備份，避免大量案件在更新瞬間同步序列化造成卡頓
             useEffect(() => {
                 const t = setTimeout(() => { try { localStorage.setItem('cases_backup', JSON.stringify(cases)); } catch {} }, 800);
                 return () => clearTimeout(t);
@@ -1703,7 +3629,7 @@
             };
 
             const listConfig = useMemo(() => ({ tabs: [{ id:'PROCESSING', label:'辦理中', icon:'list' }, { id:'CLOSED', label:'已結案', icon:'archive' }, { id:'CALENDAR', label:'行事曆', icon:'calendar' }] }), []);
-            const titles = { LIST:'案件清單總覽', SPECIAL_LIST:'特殊交辦清單', CREATE:'建立一般案件', CREATE_SPECIAL:'建立特殊交辦', DETAIL:'案件處理進度', MAP:'案件空間分布' };
+            const titles = { LIST:'案件清單總覽', SPECIAL_LIST:'特殊交辦清單', HISTORY:'歷程彙整與簡報', CREATE:'建立一般案件', CREATE_SPECIAL:'建立特殊交辦', DETAIL:'案件處理進度', MAP:'案件空間分布' };
 
             return (
                 <div className="theme-app h-[100dvh] w-screen overflow-hidden flex flex-col md:flex-row bg-surface">
@@ -1717,6 +3643,7 @@
                         <nav className="flex-1 p-5 space-y-2.5">
                             <button onClick={() => setView('LIST')} className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl font-bold text-sm ${view==='LIST'?'bg-indigo-50 text-primary shadow-sm':'text-slate-500 hover:bg-slate-50'}`}><Icon name="list"/> 案件清單</button>
                             <button onClick={() => setView('MAP')} className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl font-bold text-sm ${view==='MAP'?'bg-indigo-50 text-primary shadow-sm':'text-slate-500 hover:bg-slate-50'}`}><Icon name="map"/> 地圖檢視</button>
+                            <button onClick={() => setView('HISTORY')} className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl font-bold text-sm ${view==='HISTORY'?'bg-indigo-50 text-primary shadow-sm':'text-slate-500 hover:bg-slate-50'}`}><Icon name="history"/> 歷程彙整與簡報</button>
                             <button onClick={() => setView('SPECIAL_LIST')} className={`w-full flex items-center gap-3 px-4 py-3.5 rounded-2xl font-bold text-sm ${view==='SPECIAL_LIST'?'bg-red-500 text-white shadow-md':'bg-red-50 text-red-600 hover:bg-red-100'}`}><Icon name="alert"/> 特殊交辦案件</button>
                         </nav>
                         <div className="p-5 pb-7 space-y-2">
@@ -1743,8 +3670,8 @@
                                     {showNotif && <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowNotif(false)}/>
                                         <div className="absolute right-0 mt-3 w-80 md:w-96 bg-white rounded-3xl shadow-float border border-slate-100 overflow-hidden z-50 max-h-[75vh] overflow-y-auto">
-                                            {overdueCases.length > 0 && <div><div className="bg-rose-50 px-4 py-3 font-black text-rose-700 text-xs">取號逾期 / 今日到期 ({overdueCases.length})</div>{overdueCases.map(c => <div key={c.id} onClick={() => { setSelectedCase(c); setView('DETAIL'); setShowNotif(false); }} className="p-4 border-b border-slate-50 hover:bg-rose-50/30 cursor-pointer relative"><button onClick={e => dismissNotice(e,c.id,'RECORD')} className="absolute top-3 right-3 text-rose-300 hover:text-rose-600 font-bold">✕</button><div className="font-bold text-xs text-slate-800 pr-6">{c.location?.district} - {c.location?.address}</div><div className="text-[11px] text-rose-500 mt-1">期限：{c.extData.recordDeadline}</div></div>)}</div>}
-                                            {closingNotices.length > 0 && <div><div className="bg-amber-50 px-4 py-3 font-black text-amber-700 text-xs">結案即將到期 ({closingNotices.length})</div>{closingNotices.map(c => <div key={c.id} onClick={() => { setSelectedCase(c); setView('DETAIL'); setShowNotif(false); }} className="p-4 border-b border-slate-50 hover:bg-amber-50/30 cursor-pointer relative"><button onClick={e => dismissNotice(e,c.id,'CLOSING')} className="absolute top-3 right-3 text-slate-300 hover:text-amber-600 font-bold">✕</button><div className="font-bold text-xs text-slate-800 pr-6">{c.caseType==='SPECIAL'?c.content:`${c.location?.district} - ${c.location?.address}`}</div><div className="text-[11px] text-amber-600 mt-1">期限：{c.extData.completionDeadline} ({c.daysLeft<0?'已逾期':`剩 ${c.daysLeft} 天`})</div></div>)}</div>}
+                                            {overdueCases.length > 0 && <div><div className="bg-rose-50 px-4 py-3 font-black text-rose-700 text-xs">取號逾期 / 今日到期 ({overdueCases.length})</div>{overdueCases.map(c => <div key={c.id} onClick={() => { openDetailFrom(c, view); setShowNotif(false); }} className="p-4 border-b border-slate-50 hover:bg-rose-50/30 cursor-pointer relative"><button onClick={e => dismissNotice(e,c.id,'RECORD')} className="absolute top-3 right-3 text-rose-300 hover:text-rose-600 font-bold">✕</button><div className="font-bold text-xs text-slate-800 pr-6">{c.location?.district} - {c.location?.address}</div><div className="text-[11px] text-rose-500 mt-1">期限：{c.extData.recordDeadline}</div></div>)}</div>}
+                                            {closingNotices.length > 0 && <div><div className="bg-amber-50 px-4 py-3 font-black text-amber-700 text-xs">結案即將到期 ({closingNotices.length})</div>{closingNotices.map(c => <div key={c.id} onClick={() => { openDetailFrom(c, view); setShowNotif(false); }} className="p-4 border-b border-slate-50 hover:bg-amber-50/30 cursor-pointer relative"><button onClick={e => dismissNotice(e,c.id,'CLOSING')} className="absolute top-3 right-3 text-slate-300 hover:text-amber-600 font-bold">✕</button><div className="font-bold text-xs text-slate-800 pr-6">{c.caseType==='SPECIAL'?c.content:`${c.location?.district} - ${c.location?.address}`}</div><div className="text-[11px] text-amber-600 mt-1">期限：{c.extData.completionDeadline} ({c.daysLeft<0?'已逾期':`剩 ${c.daysLeft} 天`})</div></div>)}</div>}
                                             {totalNotices === 0 && <div className="p-8 text-center text-xs font-bold text-slate-400">目前無待辦通知 🎉</div>}
                                         </div>
                                     </>}
@@ -1774,19 +3701,29 @@
                         </header>
 
                         <div className="flex-1 px-4 md:px-10 pb-4 md:pb-8 overflow-hidden flex flex-col">
-                            {view === 'MAP' && <CaseMap cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} />}
-                            {view === 'LIST' && <CaseList cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={false} searchState={searchNormal} onSearchChange={p => { setSearchNormal(s => ({...s, ...p})); setPageNormal(1); }} onClearSearch={() => { setSearchNormal({...EMPTY_SEARCH}); setPageNormal(1); }} showAdvSearch={showAdvNormal} onToggleAdvSearch={() => setShowAdvNormal(v => !v)} subTab={subTabNormal} onSubTabChange={setSubTabNormal} page={pageNormal} onPageChange={setPageNormal} pageSize={pageSize} onPageSizeChange={setPageSize} />}
-                            {view === 'SPECIAL_LIST' && <CaseList cases={cases} onSelectCase={c => { setSelectedCase(c); setView('DETAIL'); }} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={true} searchState={searchSpecial} onSearchChange={p => { setSearchSpecial(s => ({...s, ...p})); setPageSpecial(1); }} onClearSearch={() => { setSearchSpecial({...EMPTY_SEARCH}); setPageSpecial(1); }} showAdvSearch={showAdvSpecial} onToggleAdvSearch={() => setShowAdvSpecial(v => !v)} subTab={subTabSpecial} onSubTabChange={setSubTabSpecial} page={pageSpecial} onPageChange={setPageSpecial} pageSize={pageSize} onPageSizeChange={setPageSize} />}
+                            {view === 'MAP' && <CaseMap cases={cases} onSelectCase={c => openDetailFrom(c, 'MAP')} />}
+                            {view === 'HISTORY' && <HistoryReportView
+                                cases={cases}
+                                onSelectCase={c => openDetailFrom(c, 'HISTORY')}
+                                filterState={historyFilter}
+                                onFilterChange={p => setHistoryFilter(s => ({ ...s, ...p }))}
+                                onClearFilter={() => setHistoryFilter({ ...EMPTY_HISTORY_FILTER })}
+                                selectedIds={historySelectedIds}
+                                onSetSelectedIds={setHistorySelectedIds}
+                                onNotify={(title, content) => setSysModal({ isOpen: true, title, content, actions: <button onClick={() => setSysModal({ isOpen: false })} className="w-full py-2.5 bg-primary text-white rounded-xl font-bold">確認</button> })}
+                            />}
+                            {view === 'LIST' && <CaseList cases={cases} onSelectCase={c => openDetailFrom(c, 'LIST')} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={false} searchState={searchNormal} onSearchChange={p => { setSearchNormal(s => ({...s, ...p})); setPageNormal(1); }} onClearSearch={() => { setSearchNormal({...EMPTY_SEARCH}); setPageNormal(1); }} showAdvSearch={showAdvNormal} onToggleAdvSearch={() => setShowAdvNormal(v => !v)} subTab={subTabNormal} onSubTabChange={setSubTabNormal} page={pageNormal} onPageChange={setPageNormal} pageSize={pageSize} onPageSizeChange={setPageSize} />}
+                            {view === 'SPECIAL_LIST' && <CaseList cases={cases} onSelectCase={c => openDetailFrom(c, 'SPECIAL_LIST')} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={true} searchState={searchSpecial} onSearchChange={p => { setSearchSpecial(s => ({...s, ...p})); setPageSpecial(1); }} onClearSearch={() => { setSearchSpecial({...EMPTY_SEARCH}); setPageSpecial(1); }} showAdvSearch={showAdvSpecial} onToggleAdvSearch={() => setShowAdvSpecial(v => !v)} subTab={subTabSpecial} onSubTabChange={setSubTabSpecial} page={pageSpecial} onPageChange={setPageSpecial} pageSize={pageSize} onPageSizeChange={setPageSize} />}
                             {view === 'CREATE' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('LIST')} isSpecialMode={false} />}
                             {view === 'CREATE_SPECIAL' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('SPECIAL_LIST')} isSpecialMode={true} />}
                             {view === 'DETAIL' && selectedCase && <CaseDetail
                                 caseData={selectedCase} allCases={cases}
-                                onBack={() => setView(selectedCase.caseType === 'SPECIAL' ? 'SPECIAL_LIST' : 'LIST')}
+                                onBack={() => setView(returnView || (selectedCase.caseType === 'SPECIAL' ? 'SPECIAL_LIST' : 'LIST'))}
                                 onSelectCase={c => setSelectedCase(c)}
                                 onUpdateBasicInfo={updateCase}
                                 onUpdateStatus={(id, status, text, extData) => { const c = cases.find(x => x.id === id); if (c) updateCase(id, { status, history: text ? [...c.history, { date: getLocalISODate(), author:'承辦人員', content:text, type:'STAFF' }] : c.history, extData: extData ? { ...c.extData, ...extData } : c.extData }); }}
                                 onEditHistory={(id, idx, txt) => { const c = cases.find(x => x.id === id); if (!c) return; const h = [...c.history]; h[idx] = { ...h[idx], content: txt }; updateCase(id, { history: h }); }}
-                                onDelete={async id => { const del = cases.find(x => x.id === id); setCases(p => p.filter(c => c.id !== id && c.mergedInto !== id)); setSelectedCase(null); setView(del?.caseType === 'SPECIAL' ? 'SPECIAL_LIST' : 'LIST'); await removeDoc(id); }}
+                                onDelete={async id => { const del = cases.find(x => x.id === id); setCases(p => p.filter(c => c.id !== id && c.mergedInto !== id)); setHistorySelectedIds(p => p.filter(x => x !== id)); setSelectedCase(null); setView(del?.caseType === 'SPECIAL' ? 'SPECIAL_LIST' : 'LIST'); await removeDoc(id); }}
                                 onMergeCase={async (cid, pid) => { const ch = cases.find(x=>x.id===cid), pa = cases.find(x=>x.id===pid); if (!ch||!pa) return; const nc = JSON.parse(JSON.stringify({...ch, status:'MERGED', mergedInto:pid, history:[...ch.history,{date:getLocalISODate(),author:'系統',content:'案件已併入主案件',type:'SYS'}]})); const np = JSON.parse(JSON.stringify({...pa, history:[...pa.history,{date:getLocalISODate(),author:'系統',content:`已併入關聯案件 (${ch.location?.address||''})`,type:'SYS'}]})); setCases(p => p.map(x => x.id===cid?nc:x.id===pid?np:x)); setSelectedCase(nc); await syncDoc(cid, nc); await syncDoc(pid, np); }}
                                 onUnmergeCase={async (cid) => { const ch = cases.find(x=>x.id===cid); if (!ch) return; const nc = JSON.parse(JSON.stringify({...ch, status:'PENDING', mergedInto:null, history:[...ch.history,{date:getLocalISODate(),author:'系統',content:'解除併案，恢復獨立辦理',type:'SYS'}]})); setCases(p => p.map(x => x.id===cid?nc:x)); await syncDoc(cid, nc); }}
                             />}
@@ -1794,8 +3731,7 @@
                     </main>
 
                     <nav className="theme-sidebar md:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-100 flex justify-around p-2 z-[60]">
-                        {[['LIST','list','一般案件'],['MAP','map','地圖']].map(([v,ic,lbl]) => <button key={v} onClick={() => setView(v)} className={`flex flex-col items-center p-1.5 ${view===v?'text-primary':'text-slate-400'}`}><Icon name={ic}/><span className="text-[10px] font-bold mt-0.5">{lbl}</span></button>)}
-                        <button onClick={() => setShowImport(true)} className="flex flex-col items-center p-1.5 text-slate-400"><div className="w-10 h-10 -mt-5 bg-primary text-white rounded-full flex items-center justify-center shadow-float border-4 border-white"><Icon name="sparkles"/></div><span className="text-[10px] font-bold">匯入</span></button>
+                        {[['LIST','list','一般案件'],['MAP','map','地圖'],['HISTORY','history','歷程簡報']].map(([v,ic,lbl]) => <button key={v} onClick={() => setView(v)} className={`flex flex-col items-center p-1.5 ${view===v?'text-primary':'text-slate-400'}`}><Icon name={ic}/><span className="text-[10px] font-bold mt-0.5">{lbl}</span></button>)}
                         <button onClick={() => setView('CREATE')} className={`flex flex-col items-center p-1.5 ${view==='CREATE'?'text-primary':'text-slate-400'}`}><Icon name="plus"/><span className="text-[10px] font-bold mt-0.5">新增</span></button>
                         <button onClick={() => setView('SPECIAL_LIST')} className={`flex flex-col items-center p-1.5 ${view==='SPECIAL_LIST'?'text-red-500':'text-slate-400'}`}><Icon name="alert"/><span className="text-[10px] font-bold mt-0.5">特殊交辦</span></button>
                     </nav>
