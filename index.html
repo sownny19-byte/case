@@ -137,6 +137,200 @@
         const CH_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
         const getDefaultStageName = (idx) => idx < 10 ? `第${CH_NUMS[idx]}階段` : `第${idx + 1}階段`;
 
+        // 行事曆國定假日與休假設定（支援 2025–2050 臺灣國定假日與法定補假自動計算）
+        const HOLIDAYS_STORAGE_KEY = 'calendar_holidays_v1';
+        const TW_HOLIDAY_YEARS = Array.from({ length: 26 }, (_, i) => 2025 + i);
+
+        // 精確 UTC+8 天文農曆與節氣對照表：[春節初一 MM-DD, 清明節 MM-DD, 端午節 MM-DD, 中秋節 MM-DD]
+        const TW_FESTIVAL_TABLE = {
+            2025: ['01-29', '04-04', '05-31', '10-06'],
+            2026: ['02-17', '04-05', '06-19', '09-25'],
+            2027: ['02-06', '04-05', '06-09', '09-15'],
+            2028: ['01-26', '04-04', '05-28', '10-03'],
+            2029: ['02-13', '04-04', '06-16', '09-22'],
+            2030: ['02-03', '04-05', '06-05', '09-12'],
+            2031: ['01-23', '04-05', '06-24', '10-01'],
+            2032: ['02-11', '04-04', '06-12', '09-19'],
+            2033: ['01-31', '04-04', '06-01', '09-08'],
+            2034: ['02-19', '04-05', '06-20', '09-27'],
+            2035: ['02-08', '04-05', '06-10', '09-16'],
+            2036: ['01-28', '04-04', '05-30', '10-04'],
+            2037: ['02-15', '04-04', '06-18', '09-24'],
+            2038: ['02-04', '04-05', '06-07', '09-13'],
+            2039: ['01-24', '04-05', '05-27', '10-02'],
+            2040: ['02-12', '04-04', '06-14', '09-20'],
+            2041: ['02-01', '04-04', '06-03', '09-10'],
+            2042: ['01-22', '04-04', '06-22', '09-28'],
+            2043: ['02-10', '04-05', '06-11', '09-17'],
+            2044: ['01-30', '04-04', '05-31', '10-05'],
+            2045: ['02-17', '04-04', '06-19', '09-25'],
+            2046: ['02-06', '04-04', '06-08', '09-15'],
+            2047: ['01-26', '04-05', '05-29', '10-04'],
+            2048: ['02-14', '04-04', '06-15', '09-22'],
+            2049: ['02-02', '04-04', '06-04', '09-11'],
+            2050: ['01-23', '04-04', '06-23', '09-30']
+        };
+
+        // 依臺灣現行《紀念日及節日實施條例》與補假規則自動產生指定年度國定假日
+        const generateTaiwanHolidaysForYear = (yearInput) => {
+            const y = parseInt(yearInput, 10);
+            const fest = TW_FESTIVAL_TABLE[y];
+            if (!fest) return [];
+
+            const toDate = (mmdd) => {
+                const [mm, dd] = mmdd.split('-').map(Number);
+                return new Date(y, mm - 1, dd);
+            };
+            const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            const addDays = (d, n) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; };
+
+            const map = new Map();
+            const setDay = (d, name) => {
+                const ds = fmt(d);
+                const prev = map.get(ds);
+                if (prev) {
+                    if (!prev.name.split('／').includes(name)) prev.name = `${prev.name}／${name}`;
+                } else {
+                    map.set(ds, { date: ds, name, type: 'NATIONAL' });
+                }
+            };
+            const isOccupiedOrWeekend = (d) => d.getDay() === 0 || d.getDay() === 6 || map.has(fmt(d));
+            const findNearestFreeDay = (startDate, dir = 1) => {
+                let d = addDays(startDate, dir);
+                let guard = 0;
+                while (isOccupiedOrWeekend(d) && guard < 30) {
+                    d = addDays(d, dir);
+                    guard++;
+                }
+                return d;
+            };
+
+            const [cnyMMDD, qmMMDD, dbfMMDD, mafMMDD] = fest;
+
+            // 1. 農曆春節 5 天（小年夜、除夕、初一、初二、初三）及法定補假
+            const cny = toDate(cnyMMDD);
+            const cnyDays = [
+                { d: addDays(cny, -2), name: '小年夜' },
+                { d: addDays(cny, -1), name: '農曆除夕' },
+                { d: cny, name: '春節初一' },
+                { d: addDays(cny, 1), name: '春節初二' },
+                { d: addDays(cny, 2), name: '春節初三' }
+            ];
+            let cnyMakeup = 0;
+            cnyDays.forEach(({ d, name }) => {
+                setDay(d, name);
+                if (d.getDay() === 0 || d.getDay() === 6) cnyMakeup++;
+            });
+            let curCny = addDays(cny, 2);
+            for (let i = 0; i < cnyMakeup; i++) {
+                curCny = findNearestFreeDay(curCny, 1);
+                setDay(curCny, '春節補假');
+            }
+
+            // 2. 兒童節（4/4）與清明節（4/4 或 4/5）及合併補假規則
+            const childrenDay = new Date(y, 3, 4);
+            const qingming = toDate(qmMMDD);
+            const isSameChildQm = fmt(childrenDay) === fmt(qingming);
+            if (isSameChildQm) {
+                setDay(childrenDay, '兒童節／清明節');
+                const dow = childrenDay.getDay();
+                if (dow === 4) {
+                    // 逢週四時，依規定於後一日（週五）放假
+                    setDay(addDays(childrenDay, 1), '兒童節補假');
+                } else {
+                    // 一般情況於前一日放假；若任一日逢例假日再補假
+                    const extra = addDays(childrenDay, -1);
+                    if (extra.getDay() === 0 || extra.getDay() === 6) {
+                        setDay(findNearestFreeDay(childrenDay, dow === 6 ? -1 : 1), '兒童節補假');
+                    } else {
+                        setDay(extra, '兒童節補假');
+                    }
+                    if (dow === 6) setDay(findNearestFreeDay(extra, -1), '清明節補假');
+                    else if (dow === 0) setDay(findNearestFreeDay(childrenDay, 1), '清明節補假');
+                }
+            } else {
+                setDay(childrenDay, '兒童節');
+                setDay(qingming, '清明節');
+                if (childrenDay.getDay() === 6) setDay(findNearestFreeDay(childrenDay, -1), '兒童節補假');
+                if (qingming.getDay() === 0) setDay(findNearestFreeDay(qingming, 1), '清明節補假');
+                if (childrenDay.getDay() === 0) setDay(findNearestFreeDay(childrenDay, 1), '兒童節補假');
+                if (qingming.getDay() === 6) setDay(findNearestFreeDay(qingming, -1), '清明節補假');
+            }
+
+            // 3. 其他國定單日假日（週六前一日補假、週日次一日補假；遇同日則各補假）
+            const singleHolidays = [
+                { d: new Date(y, 0, 1), name: '開國紀念日' },
+                { d: new Date(y, 1, 28), name: '和平紀念日' },
+                { d: new Date(y, 4, 1), name: '勞動節' },
+                { d: toDate(dbfMMDD), name: '端午節' },
+                { d: toDate(mafMMDD), name: '中秋節' },
+                { d: new Date(y, 8, 28), name: '教師節' },
+                { d: new Date(y, 9, 10), name: '國慶日' },
+                { d: new Date(y, 9, 25), name: '光復節' },
+                { d: new Date(y, 11, 25), name: '行憲紀念日' }
+            ];
+            singleHolidays.forEach(({ d, name }) => {
+                setDay(d, name);
+                const dow = d.getDay();
+                if (dow === 6) {
+                    setDay(findNearestFreeDay(d, -1), `${name}補假`);
+                } else if (dow === 0) {
+                    setDay(findNearestFreeDay(d, 1), `${name}補假`);
+                }
+            });
+
+            return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
+        };
+
+        const generateTaiwanHolidaysRange = (startYear = 2025, endYear = 2050) => {
+            const all = [];
+            for (let y = startYear; y <= endYear; y++) {
+                all.push(...generateTaiwanHolidaysForYear(y));
+            }
+            return all.sort((a, b) => a.date.localeCompare(b.date));
+        };
+
+        const TAIWAN_HOLIDAY_PRESETS = Object.fromEntries(
+            TW_HOLIDAY_YEARS.map(y => [String(y), generateTaiwanHolidaysForYear(y)])
+        );
+        const normalizeHolidayList = (list) => {
+            if (!Array.isArray(list)) return [];
+            const map = new Map();
+            list.forEach(item => {
+                if (!item || !item.date) return;
+                const ds = String(item.date).substring(0, 10);
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(ds)) return;
+                map.set(ds, {
+                    date: ds,
+                    name: String(item.name || (item.type === 'NATIONAL' ? '國定假日' : '休假')).trim() || '休假',
+                    type: item.type === 'NATIONAL' ? 'NATIONAL' : 'CUSTOM'
+                });
+            });
+            return Array.from(map.values()).sort((a, b) => a.date.localeCompare(b.date));
+        };
+
+        const buildHolidayMap = (list) => {
+            const m = {};
+            normalizeHolidayList(list).forEach(h => { m[h.date] = h; });
+            return m;
+        };
+
+        const loadStoredHolidays = () => {
+            try {
+                const raw = localStorage.getItem(HOLIDAYS_STORAGE_KEY);
+                if (!raw) return [];
+                return normalizeHolidayList(JSON.parse(raw));
+            } catch {
+                return [];
+            }
+        };
+
+        let ACTIVE_HOLIDAY_MAP = buildHolidayMap(loadStoredHolidays());
+        const setActiveHolidayMap = (listOrMap) => {
+            if (Array.isArray(listOrMap)) ACTIVE_HOLIDAY_MAP = buildHolidayMap(listOrMap);
+            else if (listOrMap && typeof listOrMap === 'object') ACTIVE_HOLIDAY_MAP = listOrMap;
+        };
+
         // ============================================================================
         // 2. 工具函式區 (日期、排序、效能 Hooks、地理編碼、公文智慧解析、Excel 範本)
         // ============================================================================
@@ -156,11 +350,110 @@
             const datePart = getLocalISODate(d);
             return (String(s).includes('T') || String(s).includes(' ')) ? `${datePart} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}` : datePart;
         };
-        const calculateWorkingDays = (s, add = 3) => {
-            if (!s) return '';
-            const d = new Date(String(s).substring(0, 10)); if (isNaN(d.getTime())) return '';
-            let n = 0; while (n < add) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) n++; }
+        // 本地午夜日期解析（避免 UTC 時區偏移）
+        const parseLocalDate = (s) => {
+            if (!s) return null;
+            if (s instanceof Date) {
+                if (isNaN(s.getTime())) return null;
+                return new Date(s.getFullYear(), s.getMonth(), s.getDate());
+            }
+            const m = String(s).trim().match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+            if (m) return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+            const d = new Date(s);
+            if (isNaN(d.getTime())) return null;
+            return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        };
+
+        const getHolidayInfo = (dateOrStr, holidayMap = ACTIVE_HOLIDAY_MAP) => {
+            const d = parseLocalDate(dateOrStr);
+            if (!d) return { dateStr: '', isHoliday: false, isWeekend: false, isNonWorking: false, name: '', type: '', reason: '' };
+            const dateStr = getLocalISODate(d);
+            const h = (holidayMap && holidayMap[dateStr]) || null;
+            const dow = d.getDay();
+            const isWeekend = dow === 0 || dow === 6;
+            const isHoliday = !!h;
+            const weekendName = dow === 0 ? '週日' : '週六';
+            return {
+                dateStr,
+                isHoliday,
+                isWeekend,
+                isNonWorking: isHoliday || isWeekend,
+                name: h?.name || (isWeekend ? weekendName : ''),
+                type: h?.type || (isWeekend ? 'WEEKEND' : ''),
+                reason: h ? `${h.name}${isWeekend ? `(${weekendName})` : ''}` : (isWeekend ? weekendName : '')
+            };
+        };
+
+        const isNonWorkingDay = (dateOrStr, holidayMap = ACTIVE_HOLIDAY_MAP) => getHolidayInfo(dateOrStr, holidayMap).isNonWorking;
+
+        const shiftToNextWorkingDay = (dateOrStr, holidayMap = ACTIVE_HOLIDAY_MAP) => {
+            const d = parseLocalDate(dateOrStr);
+            if (!d) return '';
+            let steps = 0;
+            while (isNonWorkingDay(d, holidayMap) && steps < 400) {
+                d.setDate(d.getDate() + 1);
+                steps++;
+            }
             return getLocalISODate(d);
+        };
+
+        const calculateWorkingDays = (s, add = 3, holidayMap = ACTIVE_HOLIDAY_MAP) => {
+            if (!s) return '';
+            const d = parseLocalDate(s);
+            if (!d) return '';
+            let n = 0, steps = 0;
+            while (n < add && steps < 400) {
+                d.setDate(d.getDate() + 1);
+                if (!isNonWorkingDay(d, holidayMap)) n++;
+                steps++;
+            }
+            return getLocalISODate(d);
+        };
+
+        // 計算 startStr 次日起至 endStr（含）之間經過的「非假日工作日」與跳過的假日明細
+        const countWorkingDaysBetween = (startStr, endStr, holidayMap = ACTIVE_HOLIDAY_MAP) => {
+            const start = parseLocalDate(startStr);
+            const end = parseLocalDate(endStr);
+            if (!start || !end) return { workingDays: 0, skippedHolidays: [], skippedWeekends: 0, totalSkipped: 0, isNegative: false };
+            if (end.getTime() < start.getTime()) {
+                return { workingDays: 0, skippedHolidays: [], skippedWeekends: 0, totalSkipped: 0, isNegative: true };
+            }
+            let workingDays = 0;
+            let skippedWeekends = 0;
+            const skippedHolidays = [];
+            const d = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+            let steps = 0;
+            while (d.getTime() < end.getTime() && steps < 1500) {
+                d.setDate(d.getDate() + 1);
+                const info = getHolidayInfo(d, holidayMap);
+                if (info.isHoliday) {
+                    skippedHolidays.push({ date: info.dateStr, name: info.name, type: info.type });
+                } else if (info.isWeekend) {
+                    skippedWeekends++;
+                } else {
+                    workingDays++;
+                }
+                steps++;
+            }
+            return {
+                workingDays,
+                skippedHolidays,
+                skippedWeekends,
+                totalSkipped: skippedHolidays.length + skippedWeekends,
+                isNegative: false
+            };
+        };
+
+        const formatSkippedSummary = (stats) => {
+            if (!stats || stats.totalSkipped === 0) return '';
+            const parts = [];
+            if (stats.skippedHolidays.length > 0) {
+                const names = stats.skippedHolidays.slice(0, 4).map(h => `${h.date.slice(5)} ${h.name}`).join('、');
+                const more = stats.skippedHolidays.length > 4 ? `等${stats.skippedHolidays.length}日` : '';
+                parts.push(`${names}${more}`);
+            }
+            if (stats.skippedWeekends > 0) parts.push(`週末 ${stats.skippedWeekends} 天`);
+            return parts.join('、');
         };
         const calculateMonthsDeadline = (s, add = 2) => {
             if (!s) return '';
@@ -2140,28 +2433,249 @@
             );
         };
 
-        const CalendarView = ({ cases, onSelectCase }) => {
-            const [cur, setCur] = useState(new Date()), [mode, setMode] = useState('WEEK');
+        const CalendarView = ({ cases, onSelectCase, holidays = [], holidayMap = {}, onUpdateHolidays, onRecalcDeadlines, autoRecalc = true, onToggleAutoRecalc }) => {
+            const [cur, setCur] = useState(new Date()), [mode, setMode] = useState('MONTH');
+            const [showHolidayPanel, setShowHolidayPanel] = useState(false);
+            const [presetYear, setPresetYear] = useState(() => {
+                const y = new Date().getFullYear();
+                return String(Math.min(2050, Math.max(2025, y)));
+            });
+            const [clickPreset, setClickPreset] = useState({ type: 'CUSTOM', name: '休假' });
+            const [hForm, setHForm] = useState({ startDate: '', endDate: '', name: '', type: 'CUSTOM' });
+            const [yearFilter, setYearFilter] = useState('ALL');
+            const [panelMsg, setPanelMsg] = useState('');
+
+            // 進入「假日設定」時僅顯示國定假日與休假，隱藏所有案件；關閉後恢復顯示案件
+            const isHolidayMode = showHolidayPanel;
+
             const items = useMemo(() => cases.filter(c => c.status !== 'MERGED' && c.caseType !== 'SPECIAL' && ['SURVEY','A1','A2','SELF','OTHER_UNIT'].includes(c.category) && c.extData?.surveyDate), [cases]);
             const shift = (dir) => { const d = new Date(cur); mode === 'MONTH' ? d.setMonth(d.getMonth() + dir) : d.setDate(d.getDate() + dir * (mode === 'WEEK' ? 7 : 1)); setCur(d); };
             const title = mode === 'MONTH' ? `${cur.getFullYear()}年 ${cur.getMonth()+1}月` : mode === 'DAY' ? `${cur.getFullYear()}年 ${cur.getMonth()+1}月 ${cur.getDate()}日` : (() => { const s = new Date(cur); s.setDate(cur.getDate()-cur.getDay()); const e = new Date(s); e.setDate(s.getDate()+6); return `${s.getMonth()+1}/${s.getDate()} - ${e.getMonth()+1}/${e.getDate()}`; })();
+
+            // 正規化時間字串並依時段分組（由早到晚排序）
+            const extractTimeHHMM = (s) => {
+                if (!s) return '';
+                const m = String(s).match(/[T\s](\d{1,2}):(\d{2})/);
+                if (!m) return '';
+                return `${String(m[1]).padStart(2, '0')}:${m[2]}`;
+            };
+
+            const groupDayCasesBySlot = (dayCases) => {
+                const map = new Map();
+                dayCases.forEach(c => {
+                    const t = extractTimeHHMM(c.extData?.surveyDate) || '未定';
+                    if (!map.has(t)) map.set(t, []);
+                    map.get(t).push(c);
+                });
+                const keys = Array.from(map.keys()).sort((a, b) => {
+                    if (a === '未定') return -1;
+                    if (b === '未定') return 1;
+                    return a.localeCompare(b);
+                });
+                return keys.map(slot => ({ slot, cases: map.get(slot) }));
+            };
+
+            const applyHolidayChange = (nextList, baseMsg) => {
+                const normalized = normalizeHolidayList(nextList);
+                const updatedCount = onUpdateHolidays ? onUpdateHolidays(normalized) : 0;
+                const extra = (autoRecalc && updatedCount > 0) ? `，並同步更新 ${updatedCount} 件辦理中案件取號期限` : '';
+                setPanelMsg(`${baseMsg}${extra}。`);
+            };
+
+            const handleToggleHolidayPanel = () => {
+                setShowHolidayPanel(prev => {
+                    const next = !prev;
+                    if (next) {
+                        const cy = cur.getFullYear();
+                        if (cy >= 2025 && cy <= 2050) setPresetYear(String(cy));
+                        setMode('MONTH');
+                    }
+                    return next;
+                });
+            };
+
+            const handleToggleDay = (dateStr) => {
+                if (!onUpdateHolidays) return;
+                if (holidayMap[dateStr]) {
+                    const removed = holidayMap[dateStr];
+                    applyHolidayChange(holidays.filter(h => h.date !== dateStr), `已取消 ${dateStr}（${removed.name}）`);
+                } else {
+                    const label = clickPreset.name.trim() || (clickPreset.type === 'NATIONAL' ? '國定假日' : '休假');
+                    applyHolidayChange([...holidays, { date: dateStr, name: label, type: clickPreset.type }], `✓ 已將 ${dateStr} 設為「${label}」`);
+                }
+            };
+
+            const handleAddHoliday = (e) => {
+                e.preventDefault();
+                if (!hForm.startDate) return;
+                const s = parseLocalDate(hForm.startDate);
+                const ed = hForm.endDate ? parseLocalDate(hForm.endDate) : s;
+                if (!s || !ed) return;
+                const start = s.getTime() <= ed.getTime() ? s : ed;
+                const end = s.getTime() <= ed.getTime() ? ed : s;
+                const label = hForm.name.trim() || (hForm.type === 'NATIONAL' ? '國定假日' : '休假');
+                const toAdd = [];
+                const d = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+                let guard = 0;
+                while (d.getTime() <= end.getTime() && guard < 366) {
+                    toAdd.push({ date: getLocalISODate(d), name: label, type: hForm.type });
+                    d.setDate(d.getDate() + 1);
+                    guard++;
+                }
+                const nextMap = new Map(holidays.map(h => [h.date, h]));
+                toAdd.forEach(item => nextMap.set(item.date, item));
+                applyHolidayChange(Array.from(nextMap.values()), `✓ 已新增 ${toAdd.length} 天${hForm.type === 'NATIONAL' ? '國定假日' : '休假'}（${label}）`);
+                setHForm({ startDate: '', endDate: '', name: '', type: hForm.type });
+            };
+
+            const handleImportPreset = (yearStr) => {
+                const preset = TAIWAN_HOLIDAY_PRESETS[yearStr] || generateTaiwanHolidaysForYear(yearStr);
+                if (!preset.length) return;
+                const nextMap = new Map(holidays.map(h => [h.date, h]));
+                let added = 0;
+                preset.forEach(item => {
+                    if (!nextMap.has(item.date)) added++;
+                    nextMap.set(item.date, item);
+                });
+                applyHolidayChange(Array.from(nextMap.values()), `✓ 已載入 ${yearStr} 年臺灣國定假日（${preset.length} 天，新增 ${added} 筆，保留既有自訂休假）`);
+                setCur(new Date(parseInt(yearStr, 10), cur.getMonth(), 1));
+                setMode('MONTH');
+                setYearFilter(yearStr);
+            };
+
+            const handleImportAllYears = () => {
+                const presetAll = generateTaiwanHolidaysRange(2025, 2050);
+                const nextMap = new Map(holidays.map(h => [h.date, h]));
+                let added = 0;
+                presetAll.forEach(item => {
+                    if (!nextMap.has(item.date)) added++;
+                    nextMap.set(item.date, item);
+                });
+                applyHolidayChange(Array.from(nextMap.values()), `✓ 已一次載入 2025–2050 年臺灣國定假日（共 ${presetAll.length} 天，新增 ${added} 筆，保留既有自訂休假）`);
+                setYearFilter(presetYear);
+            };
+
+            const handleClearHolidays = () => {
+                if (yearFilter === 'ALL') {
+                    applyHolidayChange([], '已清空全部假日設定');
+                } else {
+                    applyHolidayChange(holidays.filter(h => !h.date.startsWith(`${yearFilter}-`)), `已清空 ${yearFilter} 年假日設定`);
+                }
+            };
+
+            const handleManualRecalc = () => {
+                if (!onRecalcDeadlines) return;
+                const cnt = onRecalcDeadlines(holidayMap);
+                setPanelMsg(cnt > 0 ? `✓ 已依目前假日設定重算並更新 ${cnt} 件辦理中案件之「紀錄取號期限」。` : '✓ 目前所有辦理中案件之「紀錄取號期限」皆已符合最新假日設定。');
+            };
+
+            const filteredHolidays = useMemo(() => {
+                if (yearFilter === 'ALL') return holidays;
+                return holidays.filter(h => h.date.startsWith(`${yearFilter}-`));
+            }, [holidays, yearFilter]);
+
+            const dowLabel = (ds) => {
+                const d = parseLocalDate(ds);
+                return d ? ['日','一','二','三','四','五','六'][d.getDay()] : '';
+            };
+
+            // 緊湊 2–3 行案件卡片（僅顯示：時間、行政區、位置、承辦人）
+            const renderCaseCard = (c, slot, compact = false) => {
+                const isClosed = c.status === 'CLOSED';
+                const dist = c.location?.district || '';
+                const addr = c.location?.address || '-';
+                const assignee = c.extData?.assignee || '未指派';
+                const timeTxt = slot && slot !== '未定' ? slot : '全天';
+                const tip = `${timeTxt}｜${dist} ${addr}｜承辦：${assignee}`;
+                return (
+                    <div
+                        key={c.id}
+                        onClick={(ev) => { ev.stopPropagation(); onSelectCase(c); }}
+                        title={tip}
+                        className={`rounded-lg border cursor-pointer transition-all hover:shadow-sm ${compact ? 'px-1.5 py-1' : 'px-2.5 py-1.5'} ${isClosed ? 'bg-slate-50 border-slate-300 text-slate-600' : 'bg-indigo-50/75 border-indigo-200 hover:border-primary text-slate-800'}`}
+                    >
+                        <div className={`flex flex-wrap items-center justify-between gap-x-1 gap-y-0.5 ${compact ? 'text-[10px]' : 'text-[11px]'} leading-tight`}>
+                            <div className="flex items-center gap-1 min-w-0 max-w-full">
+                                <span className={`font-black shrink-0 ${isClosed ? 'text-slate-500' : 'text-primary'}`}>{timeTxt}</span>
+                                {dist && <span className={`px-1 rounded truncate font-bold ${isClosed ? 'bg-slate-200 text-slate-600' : 'bg-white text-indigo-700 border border-indigo-100'}`}>{dist}</span>}
+                            </div>
+                            <span className="font-bold text-slate-500 truncate max-w-full" title={`承辦人：${assignee}`}>{assignee}</span>
+                        </div>
+                        <div className={`${compact ? 'text-[10px] mt-0.5 line-clamp-2' : 'text-xs mt-0.5 line-clamp-2'} font-bold leading-snug text-slate-800 break-words`}>
+                            {addr}
+                        </div>
+                    </div>
+                );
+            };
 
             const renderMonth = () => {
                 const y = cur.getFullYear(), m = cur.getMonth(), first = new Date(y, m, 1).getDay(), total = new Date(y, m + 1, 0).getDate();
                 const cells = [...Array(first).fill(null), ...Array.from({ length: total }, (_, i) => new Date(y, m, i + 1))];
                 return (
-                    <div className="flex-1 flex flex-col bg-white rounded-2xl border border-slate-200 overflow-hidden">
-                        <div className="grid grid-cols-7 border-b bg-slate-50">{['日','一','二','三','四','五','六'].map(d => <div key={d} className="py-2 text-center text-xs font-bold text-slate-500">{d}</div>)}</div>
+                    <div className="flex-1 flex flex-col bg-white rounded-2xl border border-slate-200 overflow-hidden min-h-0">
+                        <div className="grid grid-cols-7 border-b bg-slate-50">{['日','一','二','三','四','五','六'].map((d, di) => <div key={d} className={`py-2 text-center text-xs font-bold ${di===0||di===6 ? 'text-rose-500' : 'text-slate-500'}`}>{d}</div>)}</div>
                         <div className="flex-1 grid grid-cols-7 auto-rows-fr overflow-y-auto">
                             {cells.map((dt, i) => {
                                 if (!dt) return <div key={i} className="border-b border-r border-slate-100 bg-slate-50/40" />;
-                                const ds = getLocalISODate(dt), list = items.filter(c => c.extData.surveyDate.startsWith(ds)), isToday = ds === getLocalISODate();
+                                const ds = getLocalISODate(dt);
+                                const list = isHolidayMode ? [] : items.filter(c => c.extData.surveyDate.startsWith(ds)).sort((a, b) => (extractTimeHHMM(a.extData?.surveyDate) || '00:00').localeCompare(extractTimeHHMM(b.extData?.surveyDate) || '00:00'));
+                                const isToday = ds === getLocalISODate();
+                                const hInfo = getHolidayInfo(ds, holidayMap);
+                                const cellBg = hInfo.isHoliday
+                                    ? (hInfo.type === 'NATIONAL' ? 'bg-rose-50/90 border-rose-200' : 'bg-amber-50/90 border-amber-200')
+                                    : hInfo.isWeekend
+                                        ? 'bg-rose-50/30 border-slate-100'
+                                        : isToday ? 'bg-indigo-50/30 border-slate-100' : 'border-slate-100';
                                 return (
-                                    <div key={i} className={`border-b border-r border-slate-100 p-1.5 flex flex-col min-h-[90px] ${isToday ? 'bg-indigo-50/30' : ''}`}>
-                                        <div className={`text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full mb-1 ${isToday ? 'bg-primary text-white' : 'text-slate-600'}`}>{dt.getDate()}</div>
-                                        <div className="flex-1 overflow-y-auto space-y-1">
-                                            {list.map(c => <div key={c.id} onClick={() => onSelectCase(c)} className="text-[11px] p-1 rounded truncate cursor-pointer bg-indigo-50 text-indigo-700 border border-indigo-100 font-bold">{formatDateTime(c.extData.surveyDate).split(' ')[1]||''} {c.location?.address}</div>)}
+                                    <div
+                                        key={i}
+                                        onClick={() => { if (isHolidayMode) handleToggleDay(ds); }}
+                                        className={`border-b border-r p-1.5 flex flex-col overflow-hidden min-h-[82px] transition-colors ${cellBg} ${isHolidayMode ? 'cursor-pointer hover:ring-2 hover:ring-inset hover:ring-rose-300' : ''}`}
+                                    >
+                                        <div className="flex items-start justify-between gap-1 mb-0.5 shrink-0">
+                                            <div className={`text-xs font-bold w-6 h-6 shrink-0 flex items-center justify-center rounded-full ${isToday ? 'bg-primary text-white' : (hInfo.isHoliday || hInfo.isWeekend) ? 'text-rose-600' : 'text-slate-600'}`}>{dt.getDate()}</div>
+                                            {hInfo.isHoliday && !isHolidayMode && (
+                                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-black leading-tight truncate max-w-[92px] ${hInfo.type === 'NATIONAL' ? 'bg-rose-500 text-white' : 'bg-amber-500 text-white'}`}>
+                                                    {hInfo.type === 'NATIONAL' ? '休' : '假'}・{hInfo.name}
+                                                </span>
+                                            )}
+                                            {isHolidayMode && !hInfo.isHoliday && (
+                                                <span className="text-[10px] text-rose-400 font-bold opacity-80 truncate">+{clickPreset.type === 'NATIONAL' ? '國定' : '休假'}</span>
+                                            )}
                                         </div>
+
+                                        {isHolidayMode ? (
+                                            <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center overflow-hidden px-0.5">
+                                                {hInfo.isHoliday ? (
+                                                    <div className={`w-full py-1 px-1.5 rounded-lg text-[10px] font-black text-white shadow-sm leading-tight truncate ${hInfo.type === 'NATIONAL' ? 'bg-rose-500' : 'bg-amber-500'}`} title={`${hInfo.type === 'NATIONAL' ? '國定假日' : '休假'}：${hInfo.name}（點擊取消）`}>
+                                                        <div className="truncate">{hInfo.name}</div>
+                                                        <div className="text-[9px] opacity-85 font-normal">點擊取消</div>
+                                                    </div>
+                                                ) : hInfo.isWeekend ? (
+                                                    <span className="text-[10px] font-bold text-rose-300">例假日</span>
+                                                ) : (
+                                                    <span className="text-[10px] text-slate-300">非假日</span>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <div className="flex-1 overflow-y-auto space-y-1">
+                                                {list.map(c => {
+                                                    const slot = extractTimeHHMM(c.extData?.surveyDate);
+                                                    const dist = c.location?.district || '';
+                                                    const asg = c.extData?.assignee || '';
+                                                    const isClosed = c.status === 'CLOSED';
+                                                    return (
+                                                        <div key={c.id} onClick={(ev) => { ev.stopPropagation(); onSelectCase(c); }} title={`${slot || '全天'}｜${dist} ${c.location?.address || ''}｜${asg}`} className={`text-[10px] px-1.5 py-0.5 rounded border cursor-pointer leading-tight ${isClosed ? 'bg-slate-100 text-slate-500 border-slate-200' : 'bg-indigo-50 text-indigo-800 border-indigo-100 hover:border-primary'}`}>
+                                                            <div className="flex items-center justify-between gap-1 font-bold truncate">
+                                                                <span className="truncate">{slot ? `${slot} ` : ''}{dist}</span>
+                                                                {asg && <span className="text-slate-500 font-medium shrink-0">{asg}</span>}
+                                                            </div>
+                                                            <div className="truncate font-bold">{c.location?.address || '-'}</div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
                                     </div>
                                 );
                             })}
@@ -2170,44 +2684,154 @@
                 );
             };
 
-            const renderTimeline = () => {
-                const days = mode === 'DAY' ? [new Date(cur)] : Array.from({ length: 7 }, (_, i) => { const d = new Date(cur); d.setDate(cur.getDate() - cur.getDay() + i); return d; });
-                const hours = Array.from({ length: 12 }, (_, i) => i + 8), PPH = 100;
+            const renderWeekView = () => {
+                const days = Array.from({ length: 7 }, (_, i) => { const d = new Date(cur); d.setDate(cur.getDate() - cur.getDay() + i); return d; });
                 return (
-                    <div className="flex-1 flex flex-col bg-slate-50 rounded-2xl border border-slate-200 overflow-hidden">
-                        <div className="flex bg-white border-b border-slate-200 sticky top-0 z-20">
-                            <div className="w-14 shrink-0 border-r flex items-center justify-center bg-slate-50"><Icon name="clock" size={16}/></div>
-                            {days.map((d, i) => { const isT = getLocalISODate(d) === getLocalISODate(); return <div key={i} className={`flex-1 text-center py-2.5 border-r border-slate-100 ${isT ? 'bg-indigo-50/50' : ''}`}><div className="text-xs font-bold text-slate-400">{['日','一','二','三','四','五','六'][d.getDay()]}</div><div className={`text-base font-black ${isT ? 'text-primary' : 'text-slate-700'}`}>{d.getDate()}</div></div>; })}
+                    <div className="flex-1 flex flex-col bg-slate-50 rounded-2xl border border-slate-200 overflow-hidden min-h-0">
+                        <div className="grid grid-cols-7 bg-white border-b border-slate-200 shrink-0">
+                            {days.map((d, i) => {
+                                const ds = getLocalISODate(d);
+                                const isT = ds === getLocalISODate();
+                                const hInfo = getHolidayInfo(ds, holidayMap);
+                                return (
+                                    <div
+                                        key={i}
+                                        onClick={() => { if (isHolidayMode) handleToggleDay(ds); }}
+                                        className={`text-center py-2 border-r last:border-r-0 border-slate-100 px-1 ${hInfo.isHoliday ? (hInfo.type==='NATIONAL' ? 'bg-rose-50' : 'bg-amber-50') : hInfo.isWeekend ? 'bg-rose-50/40' : isT ? 'bg-indigo-50/50' : ''} ${isHolidayMode ? 'cursor-pointer hover:ring-2 hover:ring-inset hover:ring-rose-300' : ''}`}
+                                    >
+                                        <div className={`text-xs font-bold ${hInfo.isHoliday || hInfo.isWeekend ? 'text-rose-500' : 'text-slate-400'}`}>{['日','一','二','三','四','五','六'][d.getDay()]}</div>
+                                        <div className={`text-base font-black ${isT ? 'text-primary' : hInfo.isHoliday || hInfo.isWeekend ? 'text-rose-600' : 'text-slate-700'}`}>{d.getDate()}</div>
+                                        {hInfo.isHoliday && (
+                                            <div className={`mt-0.5 inline-block px-1.5 py-0.5 rounded text-[10px] font-black truncate max-w-full text-white ${hInfo.type === 'NATIONAL' ? 'bg-rose-500' : 'bg-amber-500'}`}>{hInfo.name}</div>
+                                        )}
+                                    </div>
+                                );
+                            })}
                         </div>
-                        <div className="flex-1 overflow-y-auto bg-white">
-                            <div className="flex relative" style={{ height: `${hours.length * PPH}px` }}>
-                                <div className="w-14 shrink-0 border-r bg-slate-50">{hours.map(h => <div key={h} style={{ height: `${PPH}px` }} className="text-[11px] font-bold text-slate-400 text-center pt-1">{String(h).padStart(2,'0')}:00</div>)}</div>
-                                {days.map((d, ci) => {
-                                    const ds = getLocalISODate(d), grouped = {};
-                                    items.filter(c => c.extData.surveyDate.startsWith(ds) && (c.extData.surveyDate.includes('T') || c.extData.surveyDate.includes(' '))).forEach(c => { (grouped[c.extData.surveyDate] ||= []).push(c); });
-                                    return (
-                                        <div key={ci} className="flex-1 border-r border-slate-100 relative">
-                                            {hours.map(h => <div key={h} className="absolute w-full border-t border-slate-100" style={{ top: `${(h-8)*PPH}px` }} />)}
-                                            {Object.entries(grouped).map(([ts, arr]) => arr.map((c, idx) => {
-                                                const [hh, mm] = (ts.includes('T') ? ts.split('T')[1] : ts.split(' ')[1]).split(':').map(Number);
-                                                const top = ((hh - 8) + mm / 60) * PPH;
-                                                return <div key={c.id} onClick={() => onSelectCase(c)} style={{ position: 'absolute', top: `${top}px`, height: `${PPH-8}px`, width: `calc(${100/arr.length}% - 4px)`, left: `calc(${100/arr.length*idx}%)` }} className={`m-0.5 p-1.5 rounded-lg cursor-pointer shadow-sm border text-xs overflow-hidden ${c.status==='CLOSED' ? 'bg-slate-100 border-slate-300' : 'bg-white border-indigo-300'}`}><div className="font-bold text-primary">{String(hh).padStart(2,'0')}:{String(mm).padStart(2,'0')}</div><div className="font-black text-slate-800 line-clamp-2">{c.location?.address}</div></div>;
-                                            }))}
-                                        </div>
-                                    );
-                                })}
+                        <div className="flex-1 grid grid-cols-7 overflow-y-auto bg-white min-h-0">
+                            {days.map((d, ci) => {
+                                const ds = getLocalISODate(d);
+                                const hInfo = getHolidayInfo(ds, holidayMap);
+                                const slots = isHolidayMode ? [] : groupDayCasesBySlot(items.filter(c => c.extData.surveyDate.startsWith(ds)));
+                                return (
+                                    <div
+                                        key={ci}
+                                        onClick={() => { if (isHolidayMode) handleToggleDay(ds); }}
+                                        className={`border-r last:border-r-0 border-slate-100 p-1.5 flex flex-col gap-1.5 min-w-0 ${hInfo.isHoliday ? (hInfo.type==='NATIONAL' ? 'bg-rose-50/50' : 'bg-amber-50/50') : hInfo.isWeekend ? 'bg-rose-50/20' : ''} ${isHolidayMode ? 'cursor-pointer hover:bg-rose-50/60' : ''}`}
+                                    >
+                                        {isHolidayMode ? (
+                                            <div className="flex-1 flex flex-col items-center justify-center text-center py-6 px-1">
+                                                {hInfo.isHoliday ? (
+                                                    <div className={`w-full py-2 px-1.5 rounded-xl text-[11px] font-black text-white ${hInfo.type === 'NATIONAL' ? 'bg-rose-500' : 'bg-amber-500'}`}>
+                                                        <div>{hInfo.name}</div>
+                                                        <div className="text-[9px] font-normal opacity-85 mt-0.5">點擊取消</div>
+                                                    </div>
+                                                ) : (
+                                                    <span className="text-[10px] font-bold text-slate-300">{hInfo.isWeekend ? '例假日' : '點此設假'}</span>
+                                                )}
+                                            </div>
+                                        ) : slots.length === 0 ? (
+                                            <div className="text-[10px] text-slate-300 text-center py-4">-</div>
+                                        ) : (
+                                            slots.map(({ slot, cases: slotCases }) => (
+                                                <div key={slot} className="space-y-1 min-w-0">
+                                                    {slotCases.length > 1 ? (
+                                                        <div className="flex gap-1 min-w-0">
+                                                            {slotCases.map(c => <div key={c.id} className="flex-1 min-w-0">{renderCaseCard(c, slot, true)}</div>)}
+                                                        </div>
+                                                    ) : (
+                                                        renderCaseCard(slotCases[0], slot, true)
+                                                    )}
+                                                </div>
+                                            ))
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                );
+            };
+
+            // 日檢視：採正常文件流依時段由早到晚排列，不同時段絕不重疊；同時段左右並排顯示
+            const renderDayView = () => {
+                const d = new Date(cur);
+                const ds = getLocalISODate(d);
+                const hInfo = getHolidayInfo(ds, holidayMap);
+                const dayCases = isHolidayMode ? [] : items.filter(c => c.extData.surveyDate.startsWith(ds));
+                const slots = groupDayCasesBySlot(dayCases);
+
+                return (
+                    <div className="flex-1 flex flex-col bg-white rounded-2xl border border-slate-200 overflow-hidden min-h-0">
+                        <div
+                            onClick={() => { if (isHolidayMode) handleToggleDay(ds); }}
+                            className={`flex items-center justify-between px-4 py-3 border-b border-slate-200 shrink-0 ${hInfo.isHoliday ? (hInfo.type==='NATIONAL' ? 'bg-rose-50' : 'bg-amber-50') : hInfo.isWeekend ? 'bg-rose-50/40' : 'bg-slate-50'} ${isHolidayMode ? 'cursor-pointer' : ''}`}
+                        >
+                            <div className="flex items-center gap-2.5">
+                                <span className={`text-base font-black ${hInfo.isHoliday || hInfo.isWeekend ? 'text-rose-600' : 'text-slate-800'}`}>
+                                    {ds}（週{['日','一','二','三','四','五','六'][d.getDay()]}）
+                                </span>
+                                {hInfo.isHoliday && (
+                                    <span className={`px-2 py-0.5 rounded-full text-xs font-black text-white ${hInfo.type === 'NATIONAL' ? 'bg-rose-500' : 'bg-amber-500'}`}>
+                                        {hInfo.type === 'NATIONAL' ? '國定假日' : '休假'}・{hInfo.name}
+                                    </span>
+                                )}
+                                {!hInfo.isHoliday && hInfo.isWeekend && <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-rose-100 text-rose-600">例假日</span>}
                             </div>
+                            <span className="text-xs font-bold text-slate-500">
+                                {isHolidayMode ? (hInfo.isHoliday ? '點擊標題取消此日休假' : '點擊標題將此日設為休假') : `本日共 ${dayCases.length} 件會勘`}
+                            </span>
+                        </div>
+
+                        <div className="flex-1 overflow-y-auto p-3">
+                            {isHolidayMode ? (
+                                <div
+                                    onClick={() => handleToggleDay(ds)}
+                                    className={`h-full min-h-[180px] rounded-2xl border-2 border-dashed flex flex-col items-center justify-center cursor-pointer transition-colors ${hInfo.isHoliday ? (hInfo.type==='NATIONAL' ? 'border-rose-300 bg-rose-50/70' : 'border-amber-300 bg-amber-50/70') : 'border-slate-200 bg-slate-50/50 hover:border-rose-300'}`}
+                                >
+                                    {hInfo.isHoliday ? (
+                                        <div className="text-center space-y-1">
+                                            <div className={`inline-block px-4 py-1.5 rounded-full text-sm font-black text-white ${hInfo.type === 'NATIONAL' ? 'bg-rose-500' : 'bg-amber-500'}`}>{hInfo.type === 'NATIONAL' ? '國定假日' : '休假'}・{hInfo.name}</div>
+                                            <div className="text-xs text-slate-500 font-bold">點擊此處取消休假設定</div>
+                                        </div>
+                                    ) : (
+                                        <div className="text-center space-y-1">
+                                            <div className="text-sm font-black text-slate-600">目前未設定假日</div>
+                                            <div className="text-xs text-rose-500 font-bold">點擊此處直接將 {ds} 設為「{clickPreset.name || '休假'}」</div>
+                                        </div>
+                                    )}
+                                </div>
+                            ) : slots.length === 0 ? (
+                                <div className="py-16 text-center text-sm font-bold text-slate-400">本日無排定會勘案件</div>
+                            ) : (
+                                <div className="divide-y divide-slate-100">
+                                    {slots.map(({ slot, cases: slotCases }) => (
+                                        <div key={slot} className="flex items-start gap-3 py-2.5 first:pt-0">
+                                            <div className="w-20 shrink-0 pt-1 text-right pr-2 border-r-2 border-indigo-200">
+                                                <div className="text-sm font-black text-primary font-mono">{slot}</div>
+                                                {slotCases.length > 1 && <div className="text-[10px] font-bold text-slate-400">{slotCases.length} 件並排</div>}
+                                            </div>
+                                            <div className={`flex-1 min-w-0 grid gap-2 ${slotCases.length === 1 ? 'grid-cols-1' : slotCases.length === 2 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'}`}>
+                                                {slotCases.map(c => renderCaseCard(c, slot, false))}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
                         </div>
                     </div>
                 );
             };
 
             return (
-                <div className="h-full flex flex-col animate-fade-in bg-white rounded-3xl shadow-soft p-4 border border-slate-100">
-                    <div className="flex flex-wrap justify-between items-center mb-4 gap-3 px-2">
-                        <div className="flex items-center gap-3">
-                            <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Icon name="calendar"/> 會勘行事曆</h3>
-                            <div className="flex bg-slate-100 p-1 rounded-xl">{[['MONTH','月'],['WEEK','周'],['DAY','日']].map(([m,l]) => <button key={m} onClick={() => setMode(m)} className={`px-3.5 py-1 text-xs font-bold rounded-lg ${mode===m ? 'bg-white text-primary shadow-sm' : 'text-slate-500'}`}>{l}</button>)}</div>
+                <div className="h-full flex flex-col animate-fade-in bg-white rounded-3xl shadow-soft p-4 border border-slate-100 overflow-hidden">
+                    <div className="flex flex-wrap justify-between items-center mb-3 gap-2.5 px-1 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            <h3 className="text-lg font-black text-slate-800 flex items-center gap-2"><Icon name="calendar"/> {isHolidayMode ? '國定假日與休假行事曆' : '會勘行事曆'}</h3>
+                            <div className="flex bg-slate-100 p-1 rounded-xl">{[['MONTH','月'],['WEEK','周'],['DAY','日']].map(([m,l]) => <button key={m} onClick={() => setMode(m)} className={`px-3 py-1 text-xs font-bold rounded-lg ${mode===m ? 'bg-white text-primary shadow-sm' : 'text-slate-500'}`}>{l}</button>)}</div>
+                            <button type="button" onClick={handleToggleHolidayPanel} className={`px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors ${showHolidayPanel ? 'bg-rose-500 text-white border-rose-500 shadow-sm' : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'}`}>
+                                <Icon name="calendar" size={14}/> {showHolidayPanel ? '✓ 完成設定（返回案件）' : `假日設定 (${holidays.length})`}
+                            </button>
                         </div>
                         <div className="flex items-center gap-2 bg-slate-50 px-2 py-1 rounded-xl border border-slate-200">
                             <button onClick={() => shift(-1)} className="p-1.5 hover:bg-white rounded-lg"><Icon name="left" size={16}/></button>
@@ -2216,15 +2840,91 @@
                             <button onClick={() => setCur(new Date())} className="px-2.5 py-1 text-xs font-bold text-primary hover:bg-indigo-50 rounded-lg">今天</button>
                         </div>
                     </div>
-                    {mode === 'MONTH' ? renderMonth() : renderTimeline()}
+
+                    {/* 國定假日與休假設定面板（開啟時下方行事曆隱藏案件，僅顯示國定假日／休假且可直接點選設定） */}
+                    {showHolidayPanel && (
+                        <div className="mb-3 p-3.5 rounded-2xl bg-rose-50/60 border border-rose-200 space-y-2.5 text-xs shrink-0 animate-fade-in max-h-[260px] overflow-y-auto">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="font-black text-rose-800 flex flex-wrap items-center gap-2">
+                                    <span>🗓 假日設定模式（已隱藏案件，僅顯示國定假日與休假）</span>
+                                    <span className="text-[11px] font-bold text-rose-600 bg-white border border-rose-200 px-2 py-0.5 rounded-full">直接點選下方行事曆日期格即可新增或取消假日</span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <select className="rounded-lg px-2 py-1 bg-white border border-rose-300 font-bold text-rose-700" value={presetYear} onChange={e => setPresetYear(e.target.value)}>
+                                        {TW_HOLIDAY_YEARS.map(y => <option key={y} value={String(y)}>{y} 年</option>)}
+                                    </select>
+                                    <button type="button" onClick={() => handleImportPreset(presetYear)} className="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-700 border border-rose-300 rounded-lg font-bold transition-colors">
+                                        載入 {presetYear} 國定假日
+                                    </button>
+                                    <button type="button" onClick={handleImportAllYears} className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold shadow-sm transition-colors">
+                                        一次載入 2025–2050
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* 點擊日期快速套用設定 + 多日區間手動新增 */}
+                            <div className="grid grid-cols-1 xl:grid-cols-12 gap-2 items-center">
+                                <div className="xl:col-span-5 flex flex-wrap items-center gap-1.5 bg-white px-2.5 py-2 rounded-xl border border-rose-100">
+                                    <span className="font-bold text-slate-600 shrink-0">點擊日期設為：</span>
+                                    <select className="rounded-lg px-2 py-1 border border-slate-200 font-bold" value={clickPreset.type} onChange={e => setClickPreset(p => ({ ...p, type: e.target.value, name: p.name === '休假' && e.target.value === 'NATIONAL' ? '國定假日' : p.name === '國定假日' && e.target.value === 'CUSTOM' ? '休假' : p.name }))}>
+                                        <option value="CUSTOM">休假</option>
+                                        <option value="NATIONAL">國定假日</option>
+                                    </select>
+                                    <input type="text" placeholder="名稱（例：特休）" className="flex-1 min-w-[90px] rounded-lg px-2 py-1 border border-slate-200" value={clickPreset.name} onChange={e => setClickPreset(p => ({ ...p, name: e.target.value }))} />
+                                </div>
+
+                                <form onSubmit={handleAddHoliday} className="xl:col-span-7 flex flex-wrap items-center gap-1.5 bg-white px-2.5 py-2 rounded-xl border border-rose-100">
+                                    <span className="font-bold text-slate-600 shrink-0">區間新增：</span>
+                                    <input required type="date" className="rounded-lg px-2 py-1 border border-slate-200" value={hForm.startDate} onChange={e => setHForm(p => ({ ...p, startDate: e.target.value }))} />
+                                    <span className="text-slate-400">~</span>
+                                    <input type="date" className="rounded-lg px-2 py-1 border border-slate-200" value={hForm.endDate} onChange={e => setHForm(p => ({ ...p, endDate: e.target.value }))} />
+                                    <input type="text" placeholder="名稱" className="flex-1 min-w-[80px] rounded-lg px-2 py-1 border border-slate-200" value={hForm.name} onChange={e => setHForm(p => ({ ...p, name: e.target.value }))} />
+                                    <select className="rounded-lg px-2 py-1 border border-slate-200 font-bold" value={hForm.type} onChange={e => setHForm(p => ({ ...p, type: e.target.value }))}><option value="CUSTOM">休假</option><option value="NATIONAL">國定</option></select>
+                                    <button type="submit" className="py-1 px-2.5 bg-rose-500 hover:bg-rose-600 text-white rounded-lg font-bold">+ 新增</button>
+                                </form>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label className="flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer select-none">
+                                    <input type="checkbox" checked={!!autoRecalc} onChange={e => onToggleAutoRecalc && onToggleAutoRecalc(e.target.checked)} className="w-4 h-4 accent-rose-500" />
+                                    變更假日時自動重算辦理中案件「紀錄取號期限」
+                                </label>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <select className="rounded-lg px-2 py-1 bg-white border border-slate-200 font-bold text-slate-700" value={yearFilter} onChange={e => setYearFilter(e.target.value)}>
+                                        <option value="ALL">檢視全部年份 ({holidays.length})</option>
+                                        {TW_HOLIDAY_YEARS.map(y => <option key={y} value={String(y)}>{y} 年</option>)}
+                                    </select>
+                                    <button type="button" onClick={handleManualRecalc} className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-primary border border-indigo-200 rounded-lg font-bold">↻ 立即重算辦理中案件</button>
+                                    {holidays.length > 0 && <button type="button" onClick={handleClearHolidays} className="px-2.5 py-1 bg-white hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-lg font-bold">清空{yearFilter === 'ALL' ? '全部' : `${yearFilter}年`}</button>}
+                                </div>
+                            </div>
+
+                            {panelMsg && <div className="px-3 py-1.5 rounded-lg bg-white border border-emerald-200 text-emerald-700 font-bold">{panelMsg}</div>}
+
+                            {filteredHolidays.length > 0 && (
+                                <div className="max-h-20 overflow-y-auto flex flex-wrap gap-1 pt-1">
+                                    {filteredHolidays.slice(0, 120).map(h => (
+                                        <div key={h.date} className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border bg-white text-[11px] ${h.type === 'NATIONAL' ? 'border-rose-200 text-rose-700' : 'border-amber-200 text-amber-700'}`}>
+                                            <span className={`px-1 rounded text-[9px] font-black text-white ${h.type === 'NATIONAL' ? 'bg-rose-500' : 'bg-amber-500'}`}>{h.type === 'NATIONAL' ? '國' : '休'}</span>
+                                            <span className="font-mono font-bold">{h.date}({dowLabel(h.date)})</span>
+                                            <span className="font-bold">{h.name}</span>
+                                            <button type="button" onClick={() => handleToggleDay(h.date)} className="text-slate-400 hover:text-rose-600 font-black" title="刪除此假日">✕</button>
+                                        </div>
+                                    ))}
+                                    {filteredHolidays.length > 120 && <span className="text-[11px] font-bold text-slate-500 px-2 py-0.5">…尚有 {filteredHolidays.length - 120} 筆（請以年份下拉篩選檢視）</span>}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {mode === 'MONTH' ? renderMonth() : mode === 'WEEK' ? renderWeekView() : renderDayView()}
                 </div>
             );
         };
-
         // ============================================================================
         // 6. 案件清單元件 (強化詳細搜尋 + 跨頁保留搜尋條件 + 分頁與效能優化)
         // ============================================================================
-        const CaseList = ({ cases, onSelectCase, activeTab, onTabChange, config, isSpecialMode, searchState, onSearchChange, onClearSearch, showAdvSearch, onToggleAdvSearch, subTab, onSubTabChange, page, onPageChange, pageSize, onPageSizeChange }) => {
+        const CaseList = ({ cases, onSelectCase, activeTab, onTabChange, config, isSpecialMode, searchState, onSearchChange, onClearSearch, showAdvSearch, onToggleAdvSearch, subTab, onSubTabChange, page, onPageChange, pageSize, onPageSizeChange, holidays = [], holidayMap = {}, onUpdateHolidays, onRecalcDeadlines, autoRecalc = true, onToggleAutoRecalc }) => {
             const isMobile = useIsMobile();
             const debouncedSearch = useDebouncedValue(searchState, 180);
 
@@ -2359,7 +3059,7 @@
                     </div>
 
                     {activeTab === 'CALENDAR' ? (
-                        <div className="flex-1 min-h-0"><CalendarView cases={cases} onSelectCase={onSelectCase} /></div>
+                        <div className="flex-1 min-h-0"><CalendarView cases={cases} onSelectCase={onSelectCase} holidays={holidays} holidayMap={holidayMap} onUpdateHolidays={onUpdateHolidays} onRecalcDeadlines={onRecalcDeadlines} autoRecalc={autoRecalc} onToggleAutoRecalc={onToggleAutoRecalc} /></div>
                     ) : (
                         <>
                             <div className="mb-4 space-y-3">
@@ -2526,7 +3226,7 @@
         // ============================================================================
         // 7. 新增案件表單元件 (CaseForm)
         // ============================================================================
-        const CaseForm = ({ onSubmit, onCancel, isSpecialMode }) => {
+        const CaseForm = ({ onSubmit, onCancel, isSpecialMode, holidayMap = ACTIVE_HOLIDAY_MAP }) => {
             const [busy, setBusy] = useState(false);
             const [f, setF] = useState({ caseType: isSpecialMode ? 'SPECIAL' : 'NORMAL', category: isSpecialMode ? 'DIRECTOR' : 'SURVEY', name: '', district: '桃園區', address: '', content: '', extData: { ...EMPTY_EXT, receiveDate: getLocalISODate(), completionDeadline: calculateMonthsDeadline(getLocalISODate(), 2) } });
             const [coords, setCoords] = useState(DISTRICT_COORDS['桃園區']), [locating, setLocating] = useState(false), [dragged, setDragged] = useState(false);
@@ -2572,7 +3272,7 @@
                                 <Field label="案件類別">
                                     <select className="w-full rounded-2xl px-4 py-3.5" value={cat} onChange={e => {
                                         const nc = e.target.value, base = f.extData.surveyDate || f.extData.replyDate || f.extData.receiveDate;
-                                        setF(p => ({ ...p, category: nc, extData: { ...p.extData, completionDeadline: nc==='A1' ? calculateMonthsDeadline(base,1) : nc==='FORWARD' ? '' : calculateMonthsDeadline(base,2), recordDeadline: ['A1','A2','REPLY','FORWARD','OTHER_UNIT'].includes(nc) ? '' : (p.extData.surveyDate ? calculateWorkingDays(p.extData.surveyDate,3) : '') } }));
+                                        setF(p => ({ ...p, category: nc, extData: { ...p.extData, completionDeadline: nc==='A1' ? calculateMonthsDeadline(base,1) : nc==='FORWARD' ? '' : calculateMonthsDeadline(base,2), recordDeadline: ['A1','A2','REPLY','FORWARD','OTHER_UNIT'].includes(nc) ? '' : (p.extData.surveyDate ? calculateWorkingDays(p.extData.surveyDate,3,holidayMap) : '') } }));
                                     }}>
                                         {(isSpecialMode ? SPECIAL_CAT_KEYS : NORMAL_CAT_KEYS).map(k => <option key={k} value={k}>{CATEGORIES[k].label}</option>)}
                                     </select>
@@ -2626,8 +3326,18 @@
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5 bg-indigo-50/50 p-6 rounded-3xl border border-indigo-100">
                                     <Field label="承辦人"><input type="text" className="w-full rounded-2xl px-4 py-3 bg-white border border-slate-200" value={f.extData.assignee} onChange={e => setExt('assignee', e.target.value)} /></Field>
                                     <Field label={cat === 'A1' ? '會勘通知文號 (分局來文)' : '會勘通知文號'}><input type="text" className="w-full rounded-2xl px-4 py-3 bg-white border border-slate-200" value={f.extData.surveyDocNo} onChange={e => setExt('surveyDocNo', e.target.value)} /></Field>
-                                    <Field label="會勘時間" className="md:col-span-2"><input type="datetime-local" className="w-full rounded-2xl px-4 py-3 bg-white border border-slate-200" value={getDatetimeLocal(f.extData.surveyDate)} onChange={e => { const v = e.target.value; setExt('surveyDate', v); setExt('recordDeadline', ['A1','A2','OTHER_UNIT'].includes(cat) ? '' : calculateWorkingDays(v,3)); setExt('completionDeadline', calculateMonthsDeadline(v, cat==='A1'?1:2)); }} /></Field>
-                                    {!['A1','A2','OTHER_UNIT'].includes(cat) && <Field label="紀錄取號期限 (+3工作日)" labelClass="text-xs font-bold text-indigo-600"><input type="date" className="w-full rounded-xl px-3 py-2.5 bg-white border border-indigo-200" value={f.extData.recordDeadline} onChange={e => setExt('recordDeadline', e.target.value)} /></Field>}
+                                    <Field label="會勘時間" className="md:col-span-2"><input type="datetime-local" className="w-full rounded-2xl px-4 py-3 bg-white border border-slate-200" value={getDatetimeLocal(f.extData.surveyDate)} onChange={e => { const v = e.target.value; setExt('surveyDate', v); setExt('recordDeadline', ['A1','A2','OTHER_UNIT'].includes(cat) ? '' : calculateWorkingDays(v,3,holidayMap)); setExt('completionDeadline', calculateMonthsDeadline(v, cat==='A1'?1:2)); }} /></Field>
+                                    {!['A1','A2','OTHER_UNIT'].includes(cat) && (
+                                        <Field label="紀錄取號期限 (+3工作日，排除假日)" labelClass="text-xs font-bold text-indigo-600">
+                                            <input type="date" className="w-full rounded-xl px-3 py-2.5 bg-white border border-indigo-200" value={f.extData.recordDeadline} onChange={e => setExt('recordDeadline', e.target.value)} />
+                                            {f.extData.surveyDate && f.extData.recordDeadline && (() => {
+                                                const st = countWorkingDaysBetween(f.extData.surveyDate, f.extData.recordDeadline, holidayMap);
+                                                return st.totalSkipped > 0
+                                                    ? <div className="text-[11px] text-indigo-600 font-bold mt-1">已跳過 {st.totalSkipped} 天非工作日：{formatSkippedSummary(st)}</div>
+                                                    : <div className="text-[11px] text-slate-400 mt-1">已自動排除週末與行事曆設定之假日</div>;
+                                            })()}
+                                        </Field>
+                                    )}
                                     <Field label={`結案期限 (+${cat==='A1'?1:2}個月)`} className={['A1','A2','OTHER_UNIT'].includes(cat)?'md:col-span-2':''} labelClass="text-xs font-bold text-indigo-600"><input type="date" className="w-full rounded-xl px-3 py-2.5 bg-white border border-indigo-200" value={f.extData.completionDeadline} onChange={e => setExt('completionDeadline', e.target.value)} /></Field>
                                 </div>
                             ))}
@@ -2645,7 +3355,7 @@
         // ============================================================================
         // 8. 案件詳情與多階段管理元件 (CaseDetail)
         // ============================================================================
-        const CaseDetail = ({ caseData, allCases, onBack, onUpdateStatus, onDelete, onEditHistory, onUpdateBasicInfo, onMergeCase, onUnmergeCase, onSelectCase }) => {
+        const CaseDetail = ({ caseData, allCases, onBack, onUpdateStatus, onDelete, onEditHistory, onUpdateBasicInfo, onMergeCase, onUnmergeCase, onSelectCase, holidayMap = ACTIVE_HOLIDAY_MAP }) => {
             const [busy, setBusy] = useState(false), [modal, setModal] = useState({ isOpen: false });
             const isSpecial = caseData.caseType === 'SPECIAL';
             const [stageIdx, setStageIdx] = useState(0);
@@ -2670,6 +3380,7 @@
             const [editBasic, setEditBasic] = useState(false), [basicVal, setBasicVal] = useState({ receiveDate:'', assignee:'', surveyDocNo:'', petitionerName:'', hostUnit:'', forwardUnit:'' });
             const [ext, setExt] = useState({ ...EMPTY_EXT });
             const [showMerge, setShowMerge] = useState(false), [mergeQ, setMergeQ] = useState('');
+            const [recordShiftNotice, setRecordShiftNotice] = useState('');
 
             useEffect(() => { setStageIdx(Math.max(0, (caseData.stages?.length || 1) - 1)); setRenamingIdx(null); }, [caseData.id]);
             useEffect(() => {
@@ -2680,7 +3391,7 @@
                 setCntVal(curStage.content || '');
                 setBasicVal({ receiveDate: e.receiveDate||'', assignee: e.assignee||'', surveyDocNo: e.surveyDocNo||e.replyDocNo||'', petitionerName: curStage.petitionerName||'', hostUnit: e.hostUnit||'', forwardUnit: e.forwardUnit||'' });
                 setExt({ ...EMPTY_EXT, ...e, replyDocNo: e.replyDocNo || e.surveyDocNo || '', customCategory: e.customCategory || caseData.extData?.customCategory || '' });
-                setEditBasic(false); setEditCnt(false);
+                setEditBasic(false); setEditCnt(false); setRecordShiftNotice('');
             }, [caseData, safeIdx]);
 
             useEffect(() => {
@@ -2705,7 +3416,7 @@
             const changeStageCat = async (nc) => {
                 const e = { ...(curStage.extData || {}), ...ext }, base = e.surveyDate || e.replyDate || e.receiveDate;
                 if (['A1','A2','OTHER_UNIT','REPLY','FORWARD'].includes(nc)) { e.recordDeadline = ''; e.recordActualDate = ''; }
-                else if (e.surveyDate && !e.recordDeadline) e.recordDeadline = calculateWorkingDays(e.surveyDate, 3);
+                else if (e.surveyDate && !e.recordDeadline) e.recordDeadline = calculateWorkingDays(e.surveyDate, 3, holidayMap);
                 if (base) { if (nc === 'A1') e.completionDeadline = calculateMonthsDeadline(base, 1); else if (nc !== 'FORWARD') e.completionDeadline = calculateMonthsDeadline(base, 2); }
                 const next = stages.map((s, i) => i === safeIdx ? { ...s, category: nc, extData: e } : s);
                 await onUpdateBasicInfo(caseData.id, { stages: next, extData: buildRootExt(next) });
@@ -2947,9 +3658,76 @@
                                     </>
                                 ) : (
                                     <>
-                                        <Field label="會勘時間"><input type="datetime-local" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 border border-slate-200" value={getDatetimeLocal(ext.surveyDate)} onChange={e => { const v = e.target.value; setExt({...ext, surveyDate: v, recordDeadline: (isA1||isA2||isOtherUnit) ? '' : (v ? calculateWorkingDays(v,3) : ''), completionDeadline: v ? calculateMonthsDeadline(v, isA1?1:2) : ext.completionDeadline}); }} /></Field>
-                                        {!isA1 && !isA2 && !isOtherUnit && <Field label="紀錄取號期限"><input type="date" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 text-indigo-600 bg-indigo-50 border border-indigo-200" value={ext.recordDeadline} onChange={e => setExt({...ext, recordDeadline: e.target.value})} /></Field>}
-                                        {!isA1 && !isA2 && !isOtherUnit && <Field label="紀錄實際取號日"><input type="date" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 border border-slate-200" value={ext.recordActualDate} onChange={e => setExt({...ext, recordActualDate: e.target.value})} /></Field>}
+                                        <Field label="會勘時間"><input type="datetime-local" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 border border-slate-200" value={getDatetimeLocal(ext.surveyDate)} onChange={e => { const v = e.target.value; setExt({...ext, surveyDate: v, recordDeadline: (isA1||isA2||isOtherUnit) ? '' : (v ? calculateWorkingDays(v,3,holidayMap) : ''), completionDeadline: v ? calculateMonthsDeadline(v, isA1?1:2) : ext.completionDeadline}); }} /></Field>
+                                        {!isA1 && !isA2 && !isOtherUnit && (
+                                            <Field label={<span className="flex items-center justify-between gap-2"><span>紀錄取號期限 (+3非假日)</span>{!isClosed && ext.surveyDate && <button type="button" onClick={() => setExt({...ext, recordDeadline: calculateWorkingDays(ext.surveyDate, 3, holidayMap)})} className="text-[11px] font-bold text-indigo-600 hover:underline">↻ 依假日重算</button>}</span>}>
+                                                <input type="date" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 text-indigo-600 bg-indigo-50 border border-indigo-200" value={ext.recordDeadline} onChange={e => setExt({...ext, recordDeadline: e.target.value})} />
+                                                {ext.surveyDate && ext.recordDeadline && (() => {
+                                                    const st = countWorkingDaysBetween(ext.surveyDate, ext.recordDeadline, holidayMap);
+                                                    return st.totalSkipped > 0
+                                                        ? <div className="text-[11px] text-indigo-600 font-bold mt-1">已跳過 {st.totalSkipped} 天假日：{formatSkippedSummary(st)}</div>
+                                                        : <div className="text-[11px] text-slate-400 mt-1">已排除週末與行事曆設定之假日</div>;
+                                                })()}
+                                            </Field>
+                                        )}
+                                        {!isA1 && !isA2 && !isOtherUnit && (
+                                            <Field label="紀錄實際取號日（遇假日自動跳過）">
+                                                <input
+                                                    type="date"
+                                                    disabled={isClosed}
+                                                    className="w-full rounded-2xl px-4 py-3 border border-slate-200"
+                                                    value={ext.recordActualDate}
+                                                    onChange={e => {
+                                                        const v = e.target.value;
+                                                        if (!v) { setRecordShiftNotice(''); setExt({...ext, recordActualDate: ''}); return; }
+                                                        const info = getHolidayInfo(v, holidayMap);
+                                                        if (info.isNonWorking) {
+                                                            const nextWork = shiftToNextWorkingDay(v, holidayMap);
+                                                            setRecordShiftNotice(`⚠ ${v}（${info.reason}）為假日，已自動跳過並順延至下一工作日 ${nextWork}`);
+                                                            setExt({...ext, recordActualDate: nextWork});
+                                                        } else {
+                                                            setRecordShiftNotice('');
+                                                            setExt({...ext, recordActualDate: v});
+                                                        }
+                                                    }}
+                                                />
+                                                {recordShiftNotice && (
+                                                    <div className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-2.5 py-1.5 mt-1">{recordShiftNotice}</div>
+                                                )}
+                                                {!recordShiftNotice && ext.recordActualDate && (() => {
+                                                    const curInfo = getHolidayInfo(ext.recordActualDate, holidayMap);
+                                                    if (!curInfo.isNonWorking) return null;
+                                                    const nextWork = shiftToNextWorkingDay(ext.recordActualDate, holidayMap);
+                                                    return (
+                                                        <div className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-1.5 mt-1 flex flex-wrap items-center justify-between gap-1">
+                                                            <span>⚠ 此日為假日（{curInfo.reason}）</span>
+                                                            {!isClosed && <button type="button" onClick={() => { setExt({...ext, recordActualDate: nextWork}); setRecordShiftNotice(`✓ 已順延至下一工作日 ${nextWork}`); }} className="px-2 py-0.5 bg-rose-600 text-white rounded-md text-[10px]">順延至 {nextWork}</button>}
+                                                        </div>
+                                                    );
+                                                })()}
+                                                {ext.surveyDate && ext.recordActualDate && (() => {
+                                                    const st = countWorkingDaysBetween(ext.surveyDate, ext.recordActualDate, holidayMap);
+                                                    if (st.isNegative) return <div className="text-[11px] text-slate-400 mt-1">取號日早於會勘日</div>;
+                                                    const ok = st.workingDays <= 3;
+                                                    const skipTxt = st.totalSkipped > 0 ? `（已跳過 ${st.totalSkipped} 天假日：${formatSkippedSummary(st)}）` : '';
+                                                    return (
+                                                        <div className={`text-[11px] font-bold rounded-xl px-2.5 py-1 mt-1 border ${ok ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                                                            {ok ? `✓ 非假日耗時：${st.workingDays} 個工作日（如期取號）${skipTxt}` : `⚠ 非假日耗時：${st.workingDays} 個工作日（超過 3 個工作日 ${st.workingDays - 3} 天）${skipTxt}`}
+                                                        </div>
+                                                    );
+                                                })()}
+                                                {ext.surveyDate && !ext.recordActualDate && !isClosed && (() => {
+                                                    const st = countWorkingDaysBetween(ext.surveyDate, getLocalISODate(), holidayMap);
+                                                    if (st.isNegative) return null;
+                                                    const skipTxt = st.totalSkipped > 0 ? `（已跳過 ${st.totalSkipped} 天假日）` : '';
+                                                    return (
+                                                        <div className={`text-[11px] font-bold mt-1 ${st.workingDays > 3 ? 'text-rose-600' : 'text-slate-500'}`}>
+                                                            目前距會勘已過 {st.workingDays} 個非假日工作日{skipTxt}
+                                                        </div>
+                                                    );
+                                                })()}
+                                            </Field>
+                                        )}
                                         <Field label="會勘紀錄文號"><input type="text" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 border border-slate-200" value={ext.recordDocNo} onChange={e => setExt({...ext, recordDocNo: e.target.value})} /></Field>
                                         <Field label="會勘決議事項" className="md:col-span-2"><textarea rows="2" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 border border-slate-200" value={ext.surveyResolution} onChange={e => setExt({...ext, surveyResolution: e.target.value})} /></Field>
                                         <Field label="結案期限"><input type="date" disabled={isClosed} className="w-full rounded-2xl px-4 py-3 text-orange-600 bg-orange-50 border border-orange-200" value={ext.completionDeadline} onChange={e => setExt({...ext, completionDeadline: e.target.value})} /></Field>
@@ -4956,6 +5734,18 @@
                 return () => { cancelled = true; };
             }, [basisItems, basisLoaded]);
 
+            const [holidays, setHolidays] = useState(() => loadStoredHolidays());
+            const [autoRecalcHolidays, setAutoRecalcHolidays] = useState(true);
+            const holidayMap = useMemo(() => {
+                const m = buildHolidayMap(holidays);
+                setActiveHolidayMap(m);
+                return m;
+            }, [holidays]);
+            useEffect(() => {
+                try { localStorage.setItem(HOLIDAYS_STORAGE_KEY, JSON.stringify(holidays)); } catch {}
+                setActiveHolidayMap(holidayMap);
+            }, [holidays, holidayMap]);
+
             const [theme, setTheme] = useState(() => { try { const s = JSON.parse(localStorage.getItem('user_theme_config')); if (s?.primary) return s; } catch {} return THEME_PRESETS[0]; });
             const [fbCfg, setFbCfg] = useState(() => { try { const s = JSON.parse(localStorage.getItem('user_firebase_config')); if (s?.apiKey) return s; } catch {} return DEFAULT_FIREBASE_CONFIG; });
             const colName = fbCfg?.collectionName || 'my_cases';
@@ -5002,10 +5792,21 @@
             const removeDoc = async (id) => { if (window.fbStandaloneDb) try { await window.FirebaseModules.deleteDoc(window.FirebaseModules.doc(window.fbStandaloneDb, colName, id)); } catch {} };
 
             const overdueCases = useMemo(() => {
-                const t = new Date(); t.setHours(0,0,0,0);
-                return cases.filter(c => !c.extData?.dismissedRecordNotice && c.category === 'SURVEY' && c.status !== 'CLOSED' && c.status !== 'MERGED' && c.extData?.recordDeadline && !c.extData.recordActualDate && t >= new Date(c.extData.recordDeadline).setHours(0,0,0,0))
-                    .map(c => ({ ...c, isToday: t.getTime() === new Date(c.extData.recordDeadline).setHours(0,0,0,0) }));
-            }, [cases]);
+                const todayStr = getLocalISODate();
+                const t = parseLocalDate(todayStr);
+                return cases.filter(c => {
+                    if (c.extData?.dismissedRecordNotice || c.category !== 'SURVEY' || c.status === 'CLOSED' || c.status === 'MERGED' || !c.extData?.recordDeadline || c.extData.recordActualDate) return false;
+                    const effStr = shiftToNextWorkingDay(c.extData.recordDeadline, holidayMap);
+                    const eff = parseLocalDate(effStr);
+                    return eff && t.getTime() >= eff.getTime();
+                }).map(c => {
+                    const effStr = shiftToNextWorkingDay(c.extData.recordDeadline, holidayMap);
+                    const eff = parseLocalDate(effStr);
+                    const isToday = t.getTime() === eff.getTime();
+                    const overdueWorkDays = isToday ? 0 : countWorkingDaysBetween(effStr, todayStr, holidayMap).workingDays;
+                    return { ...c, effectiveDeadline: effStr, isToday, overdueWorkDays };
+                });
+            }, [cases, holidayMap]);
             const closingNotices = useMemo(() => {
                 const t = new Date(); t.setHours(0,0,0,0);
                 return cases.filter(c => c.status !== 'CLOSED' && c.status !== 'MERGED' && c.extData?.completionDeadline && !c.extData?.dismissedClosingNotice && Math.ceil((new Date(c.extData.completionDeadline).setHours(0,0,0,0) - t)/86400000) <= 15)
@@ -5056,6 +5857,60 @@
                 setCases(p => sortCases(p.map(c => c.id === id ? clean : c))); setSelectedCase(clean); await syncDoc(id, clean);
             };
 
+            const recalcOpenRecordDeadlines = (targetMap) => {
+                const skipCats = ['A1','A2','OTHER_UNIT','REPLY','FORWARD'];
+                const changed = [];
+                const nextCases = cases.map(c => {
+                    if (c.caseType === 'SPECIAL' || c.status === 'CLOSED' || c.status === 'MERGED') return c;
+                    let modified = false;
+                    let nextStages = c.stages;
+                    if (Array.isArray(c.stages) && c.stages.length > 0) {
+                        nextStages = c.stages.map(st => {
+                            const cat = st.category || c.category;
+                            const e = st.extData || {};
+                            if (skipCats.includes(cat) || !e.surveyDate || e.recordActualDate) return st;
+                            const nd = calculateWorkingDays(e.surveyDate, 3, targetMap);
+                            if (nd && nd !== e.recordDeadline) {
+                                modified = true;
+                                return { ...st, extData: { ...e, recordDeadline: nd } };
+                            }
+                            return st;
+                        });
+                    }
+                    const rootE = c.extData || {};
+                    let nextRootDeadline = rootE.recordDeadline;
+                    if (!skipCats.includes(c.category) && rootE.surveyDate && !rootE.recordActualDate) {
+                        const nd = calculateWorkingDays(rootE.surveyDate, 3, targetMap);
+                        if (nd && nd !== rootE.recordDeadline) {
+                            modified = true;
+                            nextRootDeadline = nd;
+                        }
+                    }
+                    if (!modified) return c;
+                    const updated = JSON.parse(JSON.stringify({
+                        ...c,
+                        ...(nextStages ? { stages: nextStages } : {}),
+                        extData: { ...rootE, recordDeadline: nextRootDeadline }
+                    }));
+                    changed.push(updated);
+                    return updated;
+                });
+                if (changed.length > 0) {
+                    setCases(sortCases(nextCases));
+                    changed.forEach(u => syncDoc(u.id, u));
+                }
+                return changed.length;
+            };
+
+            const handleUpdateHolidays = (nextList) => {
+                const normalized = normalizeHolidayList(nextList);
+                const nextMap = buildHolidayMap(normalized);
+                setActiveHolidayMap(nextMap);
+                setHolidays(normalized);
+                if (autoRecalcHolidays) return recalcOpenRecordDeadlines(nextMap);
+                return 0;
+            };
+
             const handleExportExcel = () => {
                 const ws = XLSX.utils.json_to_sheet(cases.map(c => ({
                     '案件編號': c.id, '案件類型': c.caseType==='SPECIAL'?'特殊交辦':'一般案件',
@@ -5065,7 +5920,7 @@
                     '會勘時間': ['REPLY','FORWARD'].includes(c.category)?'':formatDateTime(c.extData?.surveyDate),
                     '行政區': c.location?.district||'', '詳細地點': c.location?.address||'',
                     '陳情人': c.category==='A1'?'':(c.petitioner?.name||''), '主政單位': c.extData?.hostUnit||'', '承辦人': c.extData?.assignee||'',
-                    '陳情內容': c.category==='A1'?'':(c.content||''), '紀錄取號期限': ['A1','A2','OTHER_UNIT'].includes(c.category)?'':(c.extData?.recordDeadline||''),
+                    '陳情內容': c.category==='A1'?'':(c.content||''), '紀錄取號期限': ['A1','A2','OTHER_UNIT'].includes(c.category)?'':(c.extData?.recordDeadline||''), '紀錄實際取號日': ['A1','A2','OTHER_UNIT'].includes(c.category)?'':(c.extData?.recordActualDate||''), '取號非假日耗時(天)': (!['A1','A2','OTHER_UNIT','REPLY','FORWARD'].includes(c.category) && c.extData?.surveyDate && c.extData?.recordActualDate) ? countWorkingDaysBetween(c.extData.surveyDate, c.extData.recordActualDate, holidayMap).workingDays : '',
                     '會勘紀錄文號': ['REPLY','FORWARD'].includes(c.category)?'':(c.extData?.recordDocNo||''), '決議/回復': c.extData?.surveyResolution||c.extData?.replyContent||'',
                     '派工日期': c.extData?.dispatchDate||'', '結案期限': c.extData?.completionDeadline||'', '實際結案日期': c.extData?.completionDate||'', '備註': c.extData?.note||''
                 })));
@@ -5119,7 +5974,7 @@
                                     {showNotif && <>
                                         <div className="fixed inset-0 z-40" onClick={() => setShowNotif(false)}/>
                                         <div className="absolute right-0 mt-3 w-80 md:w-96 bg-white rounded-3xl shadow-float border border-slate-100 overflow-hidden z-50 max-h-[75vh] overflow-y-auto">
-                                            {overdueCases.length > 0 && <div><div className="bg-rose-50 px-4 py-3 font-black text-rose-700 text-xs">取號逾期 / 今日到期 ({overdueCases.length})</div>{overdueCases.map(c => <div key={c.id} onClick={() => { openDetailFrom(c, view); setShowNotif(false); }} className="p-4 border-b border-slate-50 hover:bg-rose-50/30 cursor-pointer relative"><button onClick={e => dismissNotice(e,c.id,'RECORD')} className="absolute top-3 right-3 text-rose-300 hover:text-rose-600 font-bold">✕</button><div className="font-bold text-xs text-slate-800 pr-6">{c.location?.district} - {c.location?.address}</div><div className="text-[11px] text-rose-500 mt-1">期限：{c.extData.recordDeadline}</div></div>)}</div>}
+                                            {overdueCases.length > 0 && <div><div className="bg-rose-50 px-4 py-3 font-black text-rose-700 text-xs">取號逾期 / 今日到期 ({overdueCases.length})</div>{overdueCases.map(c => <div key={c.id} onClick={() => { openDetailFrom(c, view); setShowNotif(false); }} className="p-4 border-b border-slate-50 hover:bg-rose-50/30 cursor-pointer relative"><button onClick={e => dismissNotice(e,c.id,'RECORD')} className="absolute top-3 right-3 text-rose-300 hover:text-rose-600 font-bold">✕</button><div className="font-bold text-xs text-slate-800 pr-6">{c.location?.district} - {c.location?.address}</div><div className="text-[11px] text-rose-500 mt-1">期限：{c.effectiveDeadline || c.extData.recordDeadline}{c.isToday ? '（今日到期）' : c.overdueWorkDays > 0 ? `（逾期 ${c.overdueWorkDays} 非假日）` : ''}</div></div>)}</div>}
                                             {closingNotices.length > 0 && <div><div className="bg-amber-50 px-4 py-3 font-black text-amber-700 text-xs">結案即將到期 ({closingNotices.length})</div>{closingNotices.map(c => <div key={c.id} onClick={() => { openDetailFrom(c, view); setShowNotif(false); }} className="p-4 border-b border-slate-50 hover:bg-amber-50/30 cursor-pointer relative"><button onClick={e => dismissNotice(e,c.id,'CLOSING')} className="absolute top-3 right-3 text-slate-300 hover:text-amber-600 font-bold">✕</button><div className="font-bold text-xs text-slate-800 pr-6">{c.caseType==='SPECIAL'?c.content:`${c.location?.district} - ${c.location?.address}`}</div><div className="text-[11px] text-amber-600 mt-1">期限：{c.extData.completionDeadline} ({c.daysLeft<0?'已逾期':`剩 ${c.daysLeft} 天`})</div></div>)}</div>}
                                             {totalNotices === 0 && <div className="p-8 text-center text-xs font-bold text-slate-400">目前無待辦通知 🎉</div>}
                                         </div>
@@ -5165,12 +6020,12 @@
                                 onOpenBasisTab={() => setView('BASIS')}
                                 onNotify={(title, content) => setSysModal({ isOpen: true, title, content, actions: <button onClick={() => setSysModal({ isOpen: false })} className="w-full py-2.5 bg-primary text-white rounded-xl font-bold">確認</button> })}
                             />}
-                            {view === 'LIST' && <CaseList cases={cases} onSelectCase={c => openDetailFrom(c, 'LIST')} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={false} searchState={searchNormal} onSearchChange={p => { setSearchNormal(s => ({...s, ...p})); setPageNormal(1); }} onClearSearch={() => { setSearchNormal({...EMPTY_SEARCH}); setPageNormal(1); }} showAdvSearch={showAdvNormal} onToggleAdvSearch={() => setShowAdvNormal(v => !v)} subTab={subTabNormal} onSubTabChange={setSubTabNormal} page={pageNormal} onPageChange={setPageNormal} pageSize={pageSize} onPageSizeChange={setPageSize} />}
-                            {view === 'SPECIAL_LIST' && <CaseList cases={cases} onSelectCase={c => openDetailFrom(c, 'SPECIAL_LIST')} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={true} searchState={searchSpecial} onSearchChange={p => { setSearchSpecial(s => ({...s, ...p})); setPageSpecial(1); }} onClearSearch={() => { setSearchSpecial({...EMPTY_SEARCH}); setPageSpecial(1); }} showAdvSearch={showAdvSpecial} onToggleAdvSearch={() => setShowAdvSpecial(v => !v)} subTab={subTabSpecial} onSubTabChange={setSubTabSpecial} page={pageSpecial} onPageChange={setPageSpecial} pageSize={pageSize} onPageSizeChange={setPageSize} />}
-                            {view === 'CREATE' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('LIST')} isSpecialMode={false} />}
-                            {view === 'CREATE_SPECIAL' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('SPECIAL_LIST')} isSpecialMode={true} />}
+                            {view === 'LIST' && <CaseList cases={cases} onSelectCase={c => openDetailFrom(c, 'LIST')} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={false} searchState={searchNormal} onSearchChange={p => { setSearchNormal(s => ({...s, ...p})); setPageNormal(1); }} onClearSearch={() => { setSearchNormal({...EMPTY_SEARCH}); setPageNormal(1); }} showAdvSearch={showAdvNormal} onToggleAdvSearch={() => setShowAdvNormal(v => !v)} subTab={subTabNormal} onSubTabChange={setSubTabNormal} page={pageNormal} onPageChange={setPageNormal} pageSize={pageSize} onPageSizeChange={setPageSize} holidays={holidays} holidayMap={holidayMap} onUpdateHolidays={handleUpdateHolidays} onRecalcDeadlines={recalcOpenRecordDeadlines} autoRecalc={autoRecalcHolidays} onToggleAutoRecalc={setAutoRecalcHolidays} />}
+                            {view === 'SPECIAL_LIST' && <CaseList cases={cases} onSelectCase={c => openDetailFrom(c, 'SPECIAL_LIST')} activeTab={activeTab} onTabChange={setActiveTab} config={listConfig} isSpecialMode={true} searchState={searchSpecial} onSearchChange={p => { setSearchSpecial(s => ({...s, ...p})); setPageSpecial(1); }} onClearSearch={() => { setSearchSpecial({...EMPTY_SEARCH}); setPageSpecial(1); }} showAdvSearch={showAdvSpecial} onToggleAdvSearch={() => setShowAdvSpecial(v => !v)} subTab={subTabSpecial} onSubTabChange={setSubTabSpecial} page={pageSpecial} onPageChange={setPageSpecial} pageSize={pageSize} onPageSizeChange={setPageSize} holidays={holidays} holidayMap={holidayMap} onUpdateHolidays={handleUpdateHolidays} onRecalcDeadlines={recalcOpenRecordDeadlines} autoRecalc={autoRecalcHolidays} onToggleAutoRecalc={setAutoRecalcHolidays} />}
+                            {view === 'CREATE' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('LIST')} isSpecialMode={false} holidayMap={holidayMap} />}
+                            {view === 'CREATE_SPECIAL' && <CaseForm onSubmit={handleCreate} onCancel={() => setView('SPECIAL_LIST')} isSpecialMode={true} holidayMap={holidayMap} />}
                             {view === 'DETAIL' && selectedCase && <CaseDetail
-                                caseData={selectedCase} allCases={cases}
+                                caseData={selectedCase} allCases={cases} holidayMap={holidayMap}
                                 onBack={() => setView(returnView || (selectedCase.caseType === 'SPECIAL' ? 'SPECIAL_LIST' : 'LIST'))}
                                 onSelectCase={c => setSelectedCase(c)}
                                 onUpdateBasicInfo={updateCase}
